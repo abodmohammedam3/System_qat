@@ -30,61 +30,69 @@ document.addEventListener('DOMContentLoaded', () => {
         rowsByItem: {},   // { [movementDetailId]: Array<{ rowId, customerId, typeId, unitId, unitWeightGrams, quantity, quantityBase, price, isInvoiced, savedDetailId }> }
         unitsCache: null, // كاش وحدات القياس من /setting/inventory/units/list?full=1
         typesCache: null, // كاش أنواع الأصناف من /setting/inventory/types/list?full=1
-        pieceUnitMissingWarned: false,
+        countingUnitMissingWarned: false,
         modalItemId: null,
         modalInvoiceId: null,
     };
 
     // ============================================================
-    // الوحدات: التعرف النصي (نفس منهج movements.js)
+    // الوحدات: التصنيف المخزن unit_type هو المرجع (مطابق للخادم):
+    //   - weight       : conversion_factor = عدد الجرامات للوحدة الواحدة
+    //   - counting     : وزن الحبة يُدخل في صف التوزيع (unit_weight)
+    //   - unclassified : لا تشارك في أي تحويل (تُستبعد من قائمة الوحدات)
     // ============================================================
-    const isKiloUnitName = (n) => {
-        const s = String(n || '').trim().toLowerCase();
-        return !!s && (s.includes('كيلو') || s.includes('كجم') || s === 'kg' || s.includes('kilogram'));
-    };
-    const isGramUnitName = (n) => {
-        const s = String(n || '').trim().toLowerCase();
-        return !!s && (s.includes('جرام') || s.includes('جم') || s === 'g' || s.includes('gram'));
-    };
-    const isPieceUnitName = (n) =>
-        ['الحبة', 'حبة', 'حبه', 'حب', 'قطعة', 'قطعه'].includes(String(n || '').trim());
+    const unitById = (unitId) =>
+        (state.unitsCache || []).find(x => String(x.UnitID) === String(unitId)) || null;
 
-    const unitNameById = (unitId) => {
-        const u = (state.unitsCache || []).find(x => String(x.UnitID) === String(unitId));
-        return u ? u.UnitName : '';
-    };
+    const unitTypeOf = (unitId) => unitById(unitId)?.unit_type || 'unclassified';
+
+    const isCountingUnitId = (unitId) => unitTypeOf(unitId) === 'counting';
+
+    const isPieceUnitId = isCountingUnitId; // توثيق: وحدة العدّ = "الحبة/القطعة"
+
+    const unitNameById = (unitId) => unitById(unitId)?.UnitName || '';
 
     /**
-     * وزن الوحدة بالجرام — نفس منهج الخادم (unitFactorGrams في
-     * PurchaseDistributionController): كيلو=1000، جرام=1،
-     * غير ذلك = conversion_factor المخزن في شاشة الوحدات.
-     * الحبة تعالج في مسارها الخاص (تحتاج وزن الحبة) ← null.
+     * وزن الوحدة بالجرام حسب نوعها المُخزن — مطابقة لـ unitFactorGrams
+     * في PurchaseDistributionController:
+     *   counting → وزن الحبة المُدخل (null إن لم يُدخل)
+     *   weight   → conversion_factor
+     *   unclassified → null (تحويل مرفوض)
      */
-    const unitGrams = (unitId) => {
-        const u = (state.unitsCache || []).find(x => String(x.UnitID) === String(unitId));
+    const gramsForUnit = (unitId, pieceWeightGrams) => {
+        const u = unitById(unitId);
         if (!u) return null;
-        const name = u.UnitName;
-        if (isPieceUnitName(name)) return null;
-        if (isKiloUnitName(name)) return 1000;
-        if (isGramUnitName(name)) return 1;
-        const f = parseFloat(u.conversion_factor);
-        return f > 0 ? f : null;
+        const t = u.unit_type || 'unclassified';
+        if (t === 'counting') {
+            const w = num(pieceWeightGrams);
+            return w > 0 ? w : null;
+        }
+        if (t === 'weight') {
+            const f = parseFloat(u.conversion_factor);
+            return f > 0 ? f : null;
+        }
+        return null; // unclassified — تحويل مرفوض
     };
 
-    /**
-     * معامل التحويل من الوحدة "from" إلى الوحدة "to" (بالكمية).
-     * كيلو↔جرام كما كانت، وأي وحدة أخرى عبر conversion_factor —
-     * مطابقة للتحويل الخادمي (grams من ÷ grams إلى).
-     */
-    function unitFactor(fromId, toId) {
-        if (String(fromId) === String(toId)) return 1;
-        const gf = unitGrams(fromId);
-        const gt = unitGrams(toId);
-        if (gf === null || gt === null || gt <= 0) return null;
-        return gf / gt;
+    /** الوحدة الافتراضية (المرجعية) للدفعة = وحدة الصنف في فاتورة الشراء */
+    function batchUnitId(item) {
+        return item?.unit_id ?? null;
     }
 
-    const isPieceUnitId = (unitId) => isPieceUnitName(unitNameById(unitId));
+    /** اكتشاف معرف وحدة العدّ النشطة ديناميكياً من قاعدة البيانات (unit_type=counting) */
+    function defaultCountingUnitId(item) {
+        const activeCounting = (state.unitsCache || []).find(
+            u => (u.is_active === undefined || parseInt(u.is_active, 10) === 1 || u.is_active === true)
+                && (u.unit_type || 'unclassified') === 'counting'
+        );
+        if (activeCounting) return activeCounting.UnitID;
+
+        if (!state.countingUnitMissingWarned) {
+            state.countingUnitMissingWarned = true;
+            toastWarning('لا توجد وحدة عدّ (نوعها "عدّ") نشطة في شاشة الوحدات — تم استخدام وحدة الدفعة مؤقتاً.');
+        }
+        return batchUnitId(item);
+    }
 
     /** جلب وحدات القياس مرة واحدة */
     async function ensureUnitsCache() {
@@ -116,41 +124,27 @@ document.addEventListener('DOMContentLoaded', () => {
         return state.typesCache;
     }
 
-    /** الوحدة الافتراضية (المرجعية) للدفعة = وحدة الصنف في فاتورة الشراء */
-    function batchUnitId(item) {
-        return item?.unit_id ?? null;
-    }
-
-    /** اكتشاف معرف وحدة "حبة" النشطة ديناميكياً من قاعدة البيانات */
-    function defaultPieceUnitId(item) {
-        const activePiece = (state.unitsCache || []).find(
-            u => (u.is_active === undefined || parseInt(u.is_active, 10) === 1 || u.is_active === true)
-                && isPieceUnitName(u.UnitName)
-        );
-        if (activePiece) return activePiece.UnitID;
-
-        if (!state.pieceUnitMissingWarned) {
-            state.pieceUnitMissingWarned = true;
-            toastWarning('لا توجد وحدة «حبة» نشطة في شاشة الوحدات — تم استخدام وحدة الدفعة مؤقتاً.');
-        }
-        return batchUnitId(item);
-    }
-
-    /** الوحدة المختارة حاليًا لصف معين — الافتراضي "حبة" */
+    /** الوحدة المختارة حاليًا لصف معين — الافتراضي وحدة العدّ */
     function chosenUnitIdForRow(row, item) {
-        return row?.unitId ?? defaultPieceUnitId(item) ?? batchUnitId(item) ?? null;
+        return row?.unitId ?? defaultCountingUnitId(item) ?? batchUnitId(item) ?? null;
     }
 
-    /** الوحدات المتاحة للعرض في القائمة */
+    /** الوحدات المتاحة للعرض في القائمة — بوحدة النوع (unit_type):
+        *  الدفعة نفسها دائماً، ووحدات الوزن ذات معامل صالح، ووحدات العدّ؛
+        *  الوحدات غير المصنفة تُستبعد (وتُستبعد كل شيء عند دفعة غير مصنفة). */
     function availableUnitOptions(item) {
         const base = batchUnitId(item);
         const all = state.unitsCache || [];
+        const baseType = base !== null ? unitTypeOf(base) : 'unclassified';
         const out = [];
         (all || []).forEach(u => {
             const uid = u.UnitID;
             if (String(uid) === String(base)) { out.push(u); return; }
-            const f = unitFactor(uid, base);
-            if (f !== null || isPieceUnitName(u.UnitName)) out.push(u);
+            if (baseType === 'unclassified') return;          // دفعة غير مصنفة → الوحدة نفسها فقط
+            const t = u.unit_type || 'unclassified';
+            if (t === 'unclassified') return;                 // غير مصنفة لا تشارك
+            if (t === 'weight' && !(parseFloat(u.conversion_factor) > 0)) return; // وزن بلا معامل صالح
+            out.push(u);                                      // weight بمعامل صالح أو counting
         });
         if (!out.length && base !== null) {
             out.push({ UnitID: base, UnitName: item.unit_name || '' });
@@ -718,7 +712,8 @@ document.addEventListener('DOMContentLoaded', () => {
         return rows.reduce((s, r) => s + num(r.quantityBase), 0);
     }
 
-    /** تحويل كمية صف بالوحدة المختارة إلى وحدة الدفعة */
+    /** تحويل كمية صف بالوحدة المختارة إلى وحدة الدفعة — مطابقة للخادم:
+        *  الكمية الأساسية = الكمية × جرامات المختار ÷ جرامات الدفعة */
     function convertRowToBatchQty(row, item) {
         const qtyEntered = Math.max(0, num(row.quantity));
         const unitId = chosenUnitIdForRow(row, item);
@@ -727,40 +722,28 @@ document.addEventListener('DOMContentLoaded', () => {
         if (qtyEntered <= 0) return 0;
         if (unitId === null || batch === null || String(unitId) === String(batch)) return qtyEntered;
 
-        if (isPieceUnitId(unitId)) {
-            const wGrams = num(row.unitWeightGrams);
-            if (wGrams <= 0) return 0;
-            const kgTotal = (qtyEntered * wGrams) / 1000;
-            return kgToBatchUnit(kgTotal, batch, item);
-        }
+        const gf = gramsForUnit(unitId, num(row.unitWeightGrams));
+        const gt = gramsForUnit(batch, num(row.unitWeightGrams));
 
-        const f = unitFactor(unitId, batch);
-        return f === null ? qtyEntered : qtyEntered * f;
+        // التحويل غير ممكن (وحدة غير مصنفة / وزن عدّ ناقص) —
+        // نعيد الكمية كما هي والخادم سيرفض الحفظ برسالة واضحة
+        if (gf === null || gt === null || gt <= 0) return qtyEntered;
+
+        return (qtyEntered * gf) / gt;
     }
 
-    /** حساب السعر التقديري للوحدة المختارة انطلاقاً من سعر الدفعة */
+    /** حساب السعر التقديري للوحدة المختارة انطلاقاً من سعر الدفعة — مطابق للخادم:
+        *  سعر الوحدة المختارة = سعر الدفعة × (جرامات المختار ÷ جرامات الدفعة) */
     function defaultPriceForUnit(unitId, weightGrams, item) {
         const batchPrice = num(item.sale_price);
         const batch = batchUnitId(item);
         if (unitId === null || batch === null || String(unitId) === String(batch)) return batchPrice;
 
-        if (isPieceUnitId(unitId)) {
-            const wGrams = num(weightGrams);
-            if (wGrams <= 0) return 0;
-            const wKg = wGrams / 1000;
-            const batchName = unitNameById(batch) || item.unit_name || '';
-            let weightInBatch = wKg;
-            if (isGramUnitName(batchName)) weightInBatch = wGrams;
-            else if (!isKiloUnitName(batchName)) {
-                const g = unitGrams(batch);
-                if (g === null || g <= 0) return batchPrice;
-                weightInBatch = wGrams / g;
-            }
-            return batchPrice * weightInBatch;
-        }
+        const gf = gramsForUnit(unitId, num(weightGrams));
+        const gt = gramsForUnit(batch, num(weightGrams));
+        if (gf === null || gt === null || gt <= 0 || gf <= 0) return 0;
 
-        const f = unitFactor(batch, unitId);
-        return (f === null || f <= 0) ? batchPrice : batchPrice / f;
+        return batchPrice * (gf / gt);
     }
 
     /** إضافة صف جديد للعميل نفسه على الصنف المفتوح */
@@ -768,7 +751,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const item = findItem(itemId);
         if (!item) return;
 
-        const unitId = defaultPieceUnitId(item);
+        const unitId = defaultCountingUnitId(item);
         const defaultPrice = defaultPriceForUnit(unitId, '', item);
 
         state.rowsByItem[itemId] = state.rowsByItem[itemId] || [];
@@ -1132,14 +1115,6 @@ document.addEventListener('DOMContentLoaded', () => {
         }
 
         renderSummary();
-    }
-
-    function kgToBatchUnit(kg, batch, item) {
-        const batchName = unitNameById(batch) || item.unit_name || '';
-        if (isKiloUnitName(batchName)) return kg;
-        if (isGramUnitName(batchName)) return kg * 1000;
-        const g = unitGrams(batch);
-        return (g !== null && g > 0) ? (kg * 1000) / g : kg;
     }
 
     function handleUnitChange(select) {
@@ -1632,7 +1607,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 if (!typeId) errors.push(`${label}: النوع إلزامي.`);
                 if (unitId === null) errors.push(`${label}: الوحدة مطلوبة.`);
                 if (isPiece && batch !== null && String(unitId) !== String(batch) && !(num(r.unitWeightGrams) > 0)) {
-                    errors.push(`${label}: وزن الحبة بالجرام إلزامي عند اختيار وحدة «حبة».`);
+                    errors.push(`${label}: وزن الحبة بالجرام إلزامي عند اختيار وحدة عدّ.`);
                 }
 
                 // إرسال الصفوف غير المفوترة للحفظ (الخادم يحمي الصفوف المفوترة)

@@ -105,6 +105,7 @@ class DistributionFlowTest extends TestCase
         $this->unitId = DB::table('units')->insertGetId([
             'UnitName'          => 'حبة',
             'conversion_factor' => 1,
+            'unit_type'         => 'counting',
             'is_active'         => 1,
         ]);
     }
@@ -314,11 +315,13 @@ class DistributionFlowTest extends TestCase
         $kiloUnitId = DB::table('units')->insertGetId([
             'UnitName'          => 'كيلو',
             'conversion_factor' => 1000,
+            'unit_type'         => 'weight',
             'is_active'         => 1,
         ]);
         $boxUnitId = DB::table('units')->insertGetId([
             'UnitName'          => 'علبة',
             'conversion_factor' => 250,
+            'unit_type'         => 'weight',
             'is_active'         => 1,
         ]);
 
@@ -483,11 +486,13 @@ class DistributionFlowTest extends TestCase
         $kiloUnitId = DB::table('units')->insertGetId([
             'UnitName'          => 'كيلو فرز',
             'conversion_factor' => 1000,
+            'unit_type'         => 'weight',
             'is_active'         => 1,
         ]);
         $bagUnitId = DB::table('units')->insertGetId([
             'UnitName'          => 'كيس فرز',
             'conversion_factor' => 500,
+            'unit_type'         => 'weight',
             'is_active'         => 1,
         ]);
 

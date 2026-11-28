@@ -674,6 +674,9 @@ class InventoryMovementController extends Controller
         }
 
         // ⬇️ أضفنا sub-query يجلب أحدث مستند فرز لكل مجموعة
+        // <=> (مساواة آمنة مع NULL) خاصة بـ MySQL — مكافئها في SQLite هو IS
+        $nullSafe = DB::connection()->getDriverName() === 'mysql' ? '<=>' : 'IS';
+
         $combinations = DB::table('inventory_movement_details as imd')
             ->join('inventory_movements as im', 'im.movement_id', '=', 'imd.movement_id')
             ->leftJoin('characcount as ca', 'ca.accountID', '=', 'imd.supplier_account_id')
@@ -689,10 +692,10 @@ class InventoryMovementController extends Controller
                     FROM inventory_movement_details imd2
                     JOIN inventory_movements im2 ON im2.movement_id = imd2.movement_id
                     WHERE imd2.item_id = imd.item_id
-                      AND imd2.type_id <=> imd.type_id
+                      AND imd2.type_id {$nullSafe} imd.type_id
                       AND imd2.warehouse_id = imd.warehouse_id
-                      AND imd2.unit_id <=> imd.unit_id
-                      AND imd2.supplier_account_id <=> imd.supplier_account_id
+                      AND imd2.unit_id {$nullSafe} imd.unit_id
+                      AND imd2.supplier_account_id {$nullSafe} imd.supplier_account_id
                       AND im2.movement_type = 'sorting_in'
                       AND im2.document_number IS NOT NULL
                       AND im2.document_number NOT LIKE 'REV-%'

@@ -114,12 +114,14 @@ class ErpCompletionIntegrationTest extends TestCase
         $this->kgUnitId = DB::table('units')->insertGetId([
             'UnitName'          => 'كيلو',
             'conversion_factor' => 1000,
+            'unit_type'         => 'weight',
             'is_active'         => 1,
         ]);
 
         $this->pieceUnitId = DB::table('units')->insertGetId([
             'UnitName'          => 'حبة',
             'conversion_factor' => 1,
+            'unit_type'         => 'counting',
             'is_active'         => 1,
         ]);
     }

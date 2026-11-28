@@ -494,47 +494,38 @@ class PurchaseDistributionController extends Controller
 
     // ============================================================
     // التحويل الخادمي للوحدات (bcmath بدقة 6 منازل)
-    // نفس منهج الواجهة: كيلو/جرام/حبة بالتعرف النصي، وغيرها عبر
-    // conversion_factor المخزن في شاشة الوحدات.
+    // المرجع الآن: حقل نوع الوحدة (unit_type) من شاشة الوحدات —
+    // وليس التعرف الاسمي على أسماء ثابتة (كان يفشل لأي اسم خارج القائمة):
+    //   - weight       : conversion_factor = عدد الجرامات للوحدة الواحدة
+    //   - counting     : وزن الحبة المُدخل في صف التوزيع (unit_weight)
+    //   - unclassified : لا تشارك في أي تحويل (تُرفض برسالة راجع المدير)
     // ============================================================
-    private function isKiloUnitName(?string $name): bool
-    {
-        $s = strtolower(trim((string) $name));
-        return $s !== '' && (str_contains($s, 'كيلو') || str_contains($s, 'كجم') || $s === 'kg' || str_contains($s, 'kilogram'));
-    }
-
-    private function isGramUnitName(?string $name): bool
-    {
-        $s = strtolower(trim((string) $name));
-        return $s !== '' && (str_contains($s, 'جرام') || str_contains($s, 'جم') || $s === 'g' || str_contains($s, 'gram'));
-    }
-
-    private function isPieceUnitName(?string $name): bool
-    {
-        return in_array(trim((string) $name), ['الحبة', 'حبة', 'حبه', 'حب', 'قطعة', 'قطعه'], true);
-    }
 
     /**
-     * معامل الوحدة بالجرام.
-     * كيلو=1000، جرام=1، حبة=وزن الحبة المُدخَل (إلزامي)، غير ذلك=conversion_factor.
-     * @return string|null null عند الحاجة لوزن حبة غير مُدخَل أو معامل غير صالح
+     * معامل الوحدة بالجرام حسب نوعها المُخزن.
+     * weight=conversion_factor، counting=وزن الحبة المُدخل (إلزامي)،
+     * unclassified=null (تحويل مرفوض).
+     * @return string|null null عند الحاجة لوزن حبة غير مُدخَل أو وحدة غير مصنفة أو معامل غير صالح
      */
     private function unitFactorGrams(?Unit $unit, ?string $pieceWeightGrams): ?string
     {
         if (!$unit) return null;
 
-        $name = trim((string) $unit->UnitName);
-
-        if ($this->isPieceUnitName($name)) {
+        // وحدة عدّ: الوزن الفعلي يأتي من صف التوزيع (unit_weight بالجرام)
+        if ($unit->isCounting()) {
             return ($pieceWeightGrams !== null && bccomp($pieceWeightGrams, '0', 6) > 0)
                 ? $pieceWeightGrams
                 : null;
         }
-        if ($this->isKiloUnitName($name)) return '1000';
-        if ($this->isGramUnitName($name)) return '1';
 
-        $f = $unit->factor();
-        return $f > 0 ? number_format($f, 4, '.', '') : null;
+        // وحدة وزن: معامل التحويل المخزن = عدد الجرامات في الوحدة الواحدة
+        if ($unit->isWeight()) {
+            $f = $unit->factor();
+            return $f > 0 ? number_format($f, 4, '.', '') : null;
+        }
+
+        // غير مصنفة: تحويل مرفوض — يجب تصنيفها في شاشة الوحدات أولاً
+        return null;
     }
 
     /**
@@ -553,7 +544,7 @@ class PurchaseDistributionController extends Controller
                   : null;
 
         $chosenUnit = $unitsById->get($chosenId);
-        $storedWeight = ($chosenUnit && $this->isPieceUnitName(trim((string) $chosenUnit->UnitName)))
+        $storedWeight = ($chosenUnit && $chosenUnit->isCounting())
                       ? $pieceW : null;
 
         // نفس وحدة الدفعة → تحويل 1:1 (بما فيها حبة←حبة)
@@ -570,15 +561,24 @@ class PurchaseDistributionController extends Controller
 
         $gramsChosen = $this->unitFactorGrams($chosenUnit, $pieceW);
         if ($gramsChosen === null) {
+            $chosenName = $chosenUnit?->UnitName ?? "#{$chosenId}";
+            $reason = ($chosenUnit && $chosenUnit->isUnclassified())
+                ? "الوحدة «{$chosenName}» غير مصنفة في شاشة الوحدات ولا يمكن التحويل منها/إليها — راجع المدير لتصنيفها"
+                : "وزن الحبة بالجرام إلزامي عندما تكون وحدة التوزيع وحدة عدّ";
             throw ValidationException::withMessages([
-                'details' => "الصنف «{$itemName}»: وزن الحبة بالجرام إلزامي عندما تكون وحدة التوزيع «حبة».",
+                'details' => "الصنف «{$itemName}»: {$reason}.",
             ]);
         }
 
-        $gramsBatch = $this->unitFactorGrams($unitsById->get($batchId), $pieceW);
+        $batchUnit = $unitsById->get($batchId);
+        $gramsBatch = $this->unitFactorGrams($batchUnit, $pieceW);
         if ($gramsBatch === null || bccomp($gramsBatch, '0', 6) === 0) {
+            $batchName = $batchUnit?->UnitName ?? "#{$batchId}";
+            $reason = ($batchUnit && $batchUnit->isUnclassified())
+                ? "وحدة الدفعة «{$batchName}» غير مصنفة في شاشة الوحدات ولا يمكن التحويل إليها — راجع المدير لتصنيفها"
+                : "لا يمكن التحويل إلى وحدة الدفعة — أدخل وزن الحبة أو اضبط معامل التحويل في شاشة الوحدات";
             throw ValidationException::withMessages([
-                'details' => "الصنف «{$itemName}»: لا يمكن التحويل إلى وحدة الدفعة — أدخل وزن الحبة أو اضبط معامل التحويل في شاشة الوحدات.",
+                'details' => "الصنف «{$itemName}»: {$reason}.",
             ]);
         }
 
@@ -607,6 +607,45 @@ class PurchaseDistributionController extends Controller
             'unit_cost'     => $unitCostChosen,
             'unit_weight'   => $storedWeight,
         ];
+    }
+
+    /**
+     * إعادة حساب الكمية الأساسية (بوحدة الدفعة) لصف توزيع قائم عند تغيير
+     * كميته من شاشة تعديل بيانات العميل — نفس معادلة convertRowQuantity:
+     * الكمية الأساسية = الكمية × جرامات الوحدة المختارة ÷ جرامات وحدة الدفعة.
+     */
+    private function recomputeBaseForDetail(DistributionDetail $detail, float $newQty): float
+    {
+        $md = $detail->movementDetail;
+        if (!$md) return round($newQty, 6);
+
+        $batchUnitId  = $md->unit_id !== null ? (int) $md->unit_id : null;
+        $chosenUnitId = $detail->unit_id !== null ? (int) $detail->unit_id : $batchUnitId;
+
+        if ($batchUnitId === null || $chosenUnitId === $batchUnitId) {
+            return round($newQty, 6);
+        }
+
+        $units = Unit::whereIn('UnitID', [$chosenUnitId, $batchUnitId])->get()->keyBy('UnitID');
+        $pieceW = ($detail->unit_weight !== null && (float) $detail->unit_weight > 0)
+            ? number_format((float) $detail->unit_weight, 6, '.', '')
+            : null;
+
+        $gramsChosen = $this->unitFactorGrams($units->get($chosenUnitId), $pieceW);
+        $gramsBatch  = $this->unitFactorGrams($units->get($batchUnitId), $pieceW);
+
+        if ($gramsChosen === null || $gramsBatch === null || bccomp($gramsBatch, '0', 6) === 0) {
+            // تحويل غير ممكن (وحدة غير مصنفة/بلا معامل) — الاعتماد على القيمة المخزنة
+            return (float) $detail->quantity_base > 0
+                ? (float) $detail->quantity_base
+                : round($newQty, 6);
+        }
+
+        return (float) bcdiv(
+            bcmul(number_format($newQty, 6, '.', ''), $gramsChosen, 6),
+            $gramsBatch,
+            6
+        );
     }
 
     // ============================================================
@@ -1410,10 +1449,14 @@ class PurchaseDistributionController extends Controller
 
         $involvedMdIds = $existingDetails->pluck('movement_detail_id')->unique()->values()->all();
 
+        // المقارنة بوحدة الدفعة (quantity_base) — كانت تستخدم quantity (الوحدة المختارة)
+        // فتختل عند توزيع بوحدات مختلفة عن وحدة الدفعة
+        $baseExpr = 'CASE WHEN quantity_base > 0 THEN quantity_base ELSE quantity END';
+
         $currentInThisDistByMd = DistributionDetail::query()
             ->where('distribution_id', $distributionId)
             ->whereIn('movement_detail_id', $involvedMdIds)
-            ->select('movement_detail_id', DB::raw('SUM(quantity) as total'))
+            ->select('movement_detail_id', DB::raw("SUM({$baseExpr}) as total"))
             ->groupBy('movement_detail_id')
             ->pluck('total', 'movement_detail_id')
             ->map(fn($v) => (float) $v)
@@ -1423,7 +1466,7 @@ class PurchaseDistributionController extends Controller
             ->where('distribution_id', '!=', $distributionId)
             ->whereIn('movement_detail_id', $involvedMdIds)
             ->whereHas('distribution')
-            ->select('movement_detail_id', DB::raw('SUM(quantity) as total'))
+            ->select('movement_detail_id', DB::raw("SUM({$baseExpr}) as total"))
             ->groupBy('movement_detail_id')
             ->pluck('total', 'movement_detail_id')
             ->map(fn($v) => (float) $v)
@@ -1445,15 +1488,27 @@ class PurchaseDistributionController extends Controller
             $detail = $existingDetails->get($delId);
             if ($detail) {
                 $mdId = (int) $detail->movement_detail_id;
-                $newInThisDistByMd[$mdId] = max(0.0, ($newInThisDistByMd[$mdId] ?? 0.0) - (float) $detail->quantity);
+                $baseQty = (float) $detail->quantity_base > 0
+                    ? (float) $detail->quantity_base
+                    : (float) $detail->quantity;
+                $newInThisDistByMd[$mdId] = max(0.0, ($newInThisDistByMd[$mdId] ?? 0.0) - $baseQty);
             }
         }
 
+        // تحضير الكميات الأساسية الجديدة للصفوف المعدلة (تحويل الوحدة المختارة → وحدة الدفعة)
+        $newBaseByDetailId = [];
         foreach ($updatedItems as $row) {
             $detail = $existingDetails->get((int) $row['id']);
             if ($detail) {
+                $newBaseByDetailId[(int) $row['id']] = $this->recomputeBaseForDetail(
+                    $detail,
+                    (float) $row['quantity']
+                );
                 $mdId = (int) $detail->movement_detail_id;
-                $diff = (float) $row['quantity'] - (float) $detail->quantity;
+                $storedBase = (float) $detail->quantity_base > 0
+                    ? (float) $detail->quantity_base
+                    : (float) $detail->quantity;
+                $diff = $newBaseByDetailId[(int) $row['id']] - $storedBase;
                 $newInThisDistByMd[$mdId] = max(0.0, ($newInThisDistByMd[$mdId] ?? 0.0) + $diff);
             }
         }
@@ -1495,12 +1550,23 @@ class PurchaseDistributionController extends Controller
             foreach ($updatedItems as $row) {
                 $detail = $existingDetails->get((int) $row['id']);
                 if ($detail) {
+                    $newQty = (float) $row['quantity'];
+                    $newBase = $newBaseByDetailId[(int) $row['id']] ?? (float) $detail->quantity_base;
+                    $newPrice = (float) $row['sale_price'];
+
                     $detail->update([
-                        'quantity'   => (float) $row['quantity'],
-                        'sale_price' => (float) $row['sale_price'],
+                        'quantity'      => $newQty,
+                        'quantity_base' => $newBase,
+                        'sale_price'    => $newPrice,
+                        // إعادة حساب الإجمالي — كان يبقى بقيمة قديمة بعد تعديل الكمية/السعر
+                        'total'         => round($newQty * $newPrice, 6),
                     ]);
                 }
             }
+
+            // إعادة بناء حركة التوزيع لتطابق الصفوف الحالية — كانت تبقى
+            // بالكميات القديمة بعد التعديل فتخالف أرصدة المخزن
+            $this->syncDistributionMovement($distribution);
 
             $remainingDetailsCount = DistributionDetail::where('distribution_id', $distributionId)->count();
             if ($remainingDetailsCount === 0) {
