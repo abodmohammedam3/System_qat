@@ -13,7 +13,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\View\View;
 
-const UNITS_LIST_CACHE_KEY = 'units_list_full_v1';
+const UNITS_LIST_CACHE_KEY = 'units_list_full_v2';
 
 /**
  * Controller نحيف — كل منطق الأعمال في UnitService (نموذج الوحدة 1).

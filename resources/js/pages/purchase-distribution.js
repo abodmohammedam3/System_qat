@@ -764,6 +764,7 @@ document.addEventListener('DOMContentLoaded', () => {
             quantity: '',
             quantityBase: 0,
             price: defaultPrice > 0 ? Number(defaultPrice.toFixed(2)) : '',
+            priceManuallyEdited: false,
             isInvoiced: false,
             savedDetailId: null,
         });
@@ -1053,14 +1054,12 @@ document.addEventListener('DOMContentLoaded', () => {
                 if (totalInput) totalInput.classList.remove('d-none');
                 if (placeholder) placeholder.classList.add('d-none');
 
-                if (num(r.price) <= 0) {
-                    const defP = defaultPriceForUnit(r.unitId, r.unitWeightGrams, item);
-                    if (defP > 0) {
-                        r.price = Number(defP.toFixed(2));
-                        if (priceInput) priceInput.value = r.price;
-                    }
+                syncAutoPrice(r, item);
+                const priceShown = num(r.price);
+                if (priceInput) {
+                    priceInput.value = priceShown > 0 ? r.price : '';
+                    priceInput.classList.toggle('border-danger', priceShown <= 0);
                 }
-                const priceShown = num(priceInput?.value ?? r.price);
                 if (totalInput) totalInput.value = (qtyEntered * priceShown) > 0 ? fmt(qtyEntered * priceShown) : '';
             } else {
                 if (priceInput) priceInput.classList.add('d-none');
@@ -1105,6 +1104,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
         r.price = input.value;
         const price = Math.max(0, num(input.value));
+        r.priceManuallyEdited = price > 0;
         input.classList.toggle('border-danger', price <= 0 && num(r.quantity) > 0);
 
         const tr = input.closest('tr');
@@ -1115,6 +1115,12 @@ document.addEventListener('DOMContentLoaded', () => {
         }
 
         renderSummary();
+    }
+
+    function syncAutoPrice(row, item) {
+        if (row.priceManuallyEdited && num(row.price) > 0) return;
+        const defP = defaultPriceForUnit(chosenUnitIdForRow(row, item), row.unitWeightGrams, item);
+        row.price = defP > 0 ? Number(defP.toFixed(2)) : '';
     }
 
     function handleUnitChange(select) {
@@ -1131,10 +1137,7 @@ document.addEventListener('DOMContentLoaded', () => {
         }
         r.quantityBase = convertRowToBatchQty(r, item);
 
-        const defP = defaultPriceForUnit(r.unitId, r.unitWeightGrams, item);
-        if (defP > 0 && num(r.price) <= 0) {
-            r.price = Number(defP.toFixed(2));
-        }
+        syncAutoPrice(r, item);
 
         renderAllocationModal();
         renderItems();
@@ -1173,11 +1176,21 @@ document.addEventListener('DOMContentLoaded', () => {
             toastWarning(`المكافئ الوزني (${fmt(r.quantityBase, 3)} ${item.unit_name || ''}) يتجاوز المتاح (${fmt(maxForField, 3)}).`);
         }
 
-        const defP = defaultPriceForUnit(r.unitId, r.unitWeightGrams, item);
-        if (defP > 0 && num(r.price) <= 0) {
-            r.price = Number(defP.toFixed(2));
-            const priceInput = input.closest('tr')?.querySelector('.alloc-price-input');
-            if (priceInput) priceInput.value = r.price;
+        syncAutoPrice(r, item);
+
+        const tr = input.closest('tr');
+        if (tr) {
+            const priceInput = tr.querySelector('.alloc-price-input');
+            const totalInput = tr.querySelector('.alloc-total-input');
+            const curQty = num(r.quantity);
+            const curPrice = num(r.price);
+            if (priceInput) {
+                priceInput.value = curPrice > 0 ? r.price : '';
+                priceInput.classList.toggle('border-danger', curQty > 0 && curPrice <= 0);
+            }
+            if (totalInput) {
+                totalInput.value = (curQty * curPrice) > 0 ? fmt(curQty * curPrice) : '';
+            }
         }
 
         const totalAlloc = getAllocatedQty(itemId);
@@ -1727,6 +1740,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     quantity: num(d.quantity),
                     quantityBase: baseQty,
                     price: num(d.sale_price),
+                    priceManuallyEdited: num(d.sale_price) > 0,
                     isInvoiced: !!d.is_invoiced,
                     savedDetailId: d.id,
                 });
