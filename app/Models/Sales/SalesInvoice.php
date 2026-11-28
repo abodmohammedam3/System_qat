@@ -142,6 +142,16 @@ class SalesInvoice extends Model
         };
     }
 
+    /**
+     * عائلة أنواع القيود الخاصة بفواتير البيع — تُمرر لـ
+     * JournalEntryService::deleteByDocNumber حتى لا يمسح بالرقم
+     * التسلسلي قيود مستند آخر بنفس الرقم (كل التسلسلات تبدأ من 1)
+     */
+    public static function journalDocTypeLabels(): array
+    {
+        return ['فاتورة بيع أجل', 'فاتورة بيع نقدي', 'فاتورة بيع بنك', 'فاتورة بيع'];
+    }
+
     public static function paymentMethodLabels(): array
     {
         return [

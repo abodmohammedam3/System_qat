@@ -28,7 +28,8 @@ class SalesInvoiceObserver
             \App\Services\JournalEntryService::delete((int) $invoice->entryID);
         } elseif (!empty($invoice->invoice_number)) {
             \App\Services\JournalEntryService::deleteByDocNumber(
-                (string) $invoice->invoice_number
+                (string) $invoice->invoice_number,
+                SalesInvoice::journalDocTypeLabels()
             );
         }
 

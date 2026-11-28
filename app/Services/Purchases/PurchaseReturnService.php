@@ -45,6 +45,19 @@ class PurchaseReturnService
 
                 $originalInvoiceId = (int) ($data['original_purchase_invoice_id'] ?? 0);
 
+                // مخزن المرتجع = مخزن فاتورة الشراء الأصلية عند غيابه من الطلب —
+                // تفاصيل المرتجع لا تقبل NULL (NOT NULL constraint) والمنطق
+                // الفعلي يعتمد أصلاً على مخزن الفاتورة في التحقق من الرصيد
+                if (empty($data['warehouse_id']) && $originalInvoiceId > 0) {
+                    $invoiceWarehouse = PurchaseInvoice::query()
+                        ->where('purchase_invoice_id', $originalInvoiceId)
+                        ->value('warehouse_id');
+
+                    if ($invoiceWarehouse) {
+                        $data['warehouse_id'] = (int) $invoiceWarehouse;
+                    }
+                }
+
                 $this->lockAndValidateInvoice(
                     $originalInvoiceId,
                     $data['account_id'] ?? null,
@@ -1107,7 +1120,8 @@ class PurchaseReturnService
 
         if (!empty($purchaseReturn->return_number)) {
             JournalEntryService::deleteByDocNumber(
-                (string) $purchaseReturn->return_number
+                (string) $purchaseReturn->return_number,
+                PurchaseReturn::journalDocTypeLabels()
             );
         }
     }

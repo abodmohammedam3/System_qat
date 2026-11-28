@@ -76,6 +76,7 @@ class DashboardService
         InventoryMovement::TYPE_ISSUE,           // صرف مخزني يدوي
         InventoryMovement::TYPE_SALE,            // صرف بيع
         InventoryMovement::TYPE_PURCHASE_RETURN, // مرتجع شراء يخرج من المخزن
+        InventoryMovement::TYPE_DISTRIBUTION,    // توزيع أصناف فواتير الشراء
     ];
 
     // ════════

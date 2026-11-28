@@ -14,7 +14,8 @@ class PurchaseInvoiceObserver
             JournalEntryService::delete((int) $invoice->entryID);
         } elseif (!empty($invoice->invoice_number)) {
             JournalEntryService::deleteByDocNumber(
-                (string) $invoice->invoice_number
+                (string) $invoice->invoice_number,
+                PurchaseInvoice::journalDocTypeLabels()
             );
         }
 

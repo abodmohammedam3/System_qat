@@ -168,6 +168,16 @@ class SalesReturn extends Model
         };
     }
 
+    /**
+     * عائلة أنواع القيود الخاصة بمرتجعات البيع — تُمرر لـ
+     * JournalEntryService::deleteByDocNumber حتى لا يمسح بالرقم
+     * التسلسلي قيود مستند آخر بنفس الرقم (كل التسلسلات تبدأ من 1)
+     */
+    public static function journalDocTypeLabels(): array
+    {
+        return ['مرتجع بيع أجل', 'مرتجع بيع نقدي', 'مرتجع بيع بنك', 'مرتجع بيع'];
+    }
+
     public static function paymentMethodLabels(): array
     {
         return [

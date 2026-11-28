@@ -336,9 +336,14 @@ class JournalEntryService
     /**
      * تستخدم مع المستندات القديمة أو المستندات
      * التي لا نملك فيها entryID مباشرة.
+     *
+     * @param  array<int,string> $docTypes تصفية اختيارية بأنواع المستندات —
+     *         إلزامية عملياً لمنع مسح قيود مستند آخر بنفس الرقم التسلسلي
+     *         (كل تسلسل مستندات يبدأ من 1: فاتورة شراء '1' وفاتورة بيع '1'...)
      */
     public static function deleteByDocNumber(
-        string $docNumber
+        string $docNumber,
+        array $docTypes = []
     ): bool {
         if ($docNumber === '') {
             return true;
@@ -347,14 +352,16 @@ class JournalEntryService
         try {
             if (DB::transactionLevel() > 0) {
                 return self::deleteByDocNumberWithinTransaction(
-                    $docNumber
+                    $docNumber,
+                    $docTypes
                 );
             }
 
             return DB::transaction(
                 fn () =>
                     self::deleteByDocNumberWithinTransaction(
-                        $docNumber
+                        $docNumber,
+                        $docTypes
                     )
             );
         } catch (\Throwable $e) {
@@ -362,6 +369,7 @@ class JournalEntryService
                 'Journal entries deletion by document number failed.',
                 [
                     'docNumber' => $docNumber,
+                    'docTypes' => $docTypes,
                     'error' => $e->getMessage(),
                 ]
             );
@@ -371,15 +379,23 @@ class JournalEntryService
     }
 
     private static function deleteByDocNumberWithinTransaction(
-        string $docNumber
+        string $docNumber,
+        array $docTypes = []
     ): bool {
         /*
-         * قفل القيود المطابقة قبل التعامل معها.
+         * قفل القيود المطابقة قبل التعامل معها —
+         * تصفية docType تمنع حذف قيود مستند آخر بنفس الرقم التسلسلي
          */
-        $entryIDs = JournalEntry::where(
+        $docNumberQuery = JournalEntry::where(
             'docNumber',
             $docNumber
-        )
+        );
+
+        if (!empty($docTypes)) {
+            $docNumberQuery->whereIn('docType', $docTypes);
+        }
+
+        $entryIDs = (clone $docNumberQuery)
             ->lockForUpdate()
             ->pluck('entryID')
             ->map(fn ($id) => (int) $id)

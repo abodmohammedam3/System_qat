@@ -803,7 +803,8 @@ class SalesReturnService
 
         if (!empty($salesReturn->return_number)) {
             JournalEntryService::deleteByDocNumber(
-                (string) $salesReturn->return_number
+                (string) $salesReturn->return_number,
+                SalesReturn::journalDocTypeLabels()
             );
         }
     }

@@ -213,6 +213,16 @@ class PurchaseInvoice extends Model
     }
 
     /**
+     * عائلة أنواع القيود الخاصة بفواتير الشراء — تُمرر لـ
+     * JournalEntryService::deleteByDocNumber حتى لا يمسح بالرقم
+     * التسلسلي قيود مستند آخر بنفس الرقم (كل التسلسلات تبدأ من 1)
+     */
+    public static function journalDocTypeLabels(): array
+    {
+        return ['فاتورة شراء أجل', 'فاتورة شراء نقدي', 'فاتورة شراء بنك', 'فاتورة شراء'];
+    }
+
+    /**
      * ✅ خريطة: القيمة → الاسم العربي
      */
     public static function paymentMethodLabels(): array

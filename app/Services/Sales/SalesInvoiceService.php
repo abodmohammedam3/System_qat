@@ -797,7 +797,8 @@ public function update(int $id, array $data): SalesInvoice
 
         if (!empty($invoice->invoice_number)) {
             JournalEntryService::deleteByDocNumber(
-                (string) $invoice->invoice_number
+                (string) $invoice->invoice_number,
+                SalesInvoice::journalDocTypeLabels()
             );
         }
     }

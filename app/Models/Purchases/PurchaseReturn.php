@@ -170,6 +170,16 @@ class PurchaseReturn extends Model
         };
     }
 
+    /**
+     * عائلة أنواع القيود الخاصة بمرتجعات الشراء — تُمرر لـ
+     * JournalEntryService::deleteByDocNumber حتى لا يمسح بالرقم
+     * التسلسلي قيود مستند آخر بنفس الرقم (كل التسلسلات تبدأ من 1)
+     */
+    public static function journalDocTypeLabels(): array
+    {
+        return ['مرتجع شراء أجل', 'مرتجع شراء نقدي', 'مرتجع شراء بنك', 'مرتجع شراء'];
+    }
+
     public static function paymentMethodLabels(): array
     {
         return [
