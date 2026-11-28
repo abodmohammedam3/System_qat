@@ -31,6 +31,8 @@ class UnitUpdateRequest extends FormRequest
                 Rule::unique('units', 'UnitName')->ignore($unitId, 'UnitID'),
             ],
             'conversion_factor' => ['nullable', 'numeric', 'min:0', 'max:9999999999'],
+            // نوع الوحدة إلزامي عند التحديث أيضاً — النافذة ترسله دائماً
+            'unit_type' => ['required', 'string', 'in:' . implode(',', \App\Models\Inventory\Unit::TYPES)],
         ];
     }
 
@@ -39,6 +41,8 @@ class UnitUpdateRequest extends FormRequest
         return [
             'UnitName.required' => 'اسم الوحدة مطلوب',
             'UnitName.unique'   => 'هذه الوحدة موجودة بالفعل',
+            'unit_type.required' => 'نوع الوحدة مطلوب (وزن / عدّ / غير مصنفة)',
+            'unit_type.in'       => 'نوع الوحدة غير صحيح — القيم المسموحة: weight / counting / unclassified',
         ];
     }
 

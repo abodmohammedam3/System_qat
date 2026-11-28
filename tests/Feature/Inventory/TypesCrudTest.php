@@ -195,18 +195,27 @@ class TypesCrudTest extends TestCase
     {
         $type = Type::create(['name' => 'مستخدم']);
 
-        // صف تفاصيل توزيع يتيم يستخدم النوع — مع تعطيل فحوصات FK مؤقتاً
-        // (فحص الخدمة يعتمد على وجود type_id فقط)
-        DB::statement('SET foreign_key_checks = 0');
+        // صف تفاصيل توزيع يستخدم النوع — بصفوف أب بالحد الأدنى تُرضي
+        // المفاتيح الأجنبية على المحركين (SET foreign_key_checks خاصة
+        // بـ MySQL ولا تُنفّذ داخل معاملة SQLite)
+        DB::table('characcount')->insert(['accountID' => 987001, 'accCode' => 'T987', 'accName' => 'حساب اختبار النوع']);
+        DB::table('coins')->insert(['coinsID' => 987001, 'coinsName' => 'عملة اختبار النوع', 'coinsCode' => 'TST', 'coinsExchangeRate' => 1, 'coinsSystem' => 1]);
+        DB::table('stocks')->insert(['StockID' => 987001, 'StockName' => 'مخزن اختبار النوع', 'accountID' => 987001]);
+        DB::table('customers')->insert(['CustomersID' => 987001, 'CustomersName2' => 'عميل اختبار النوع', 'accountID' => 987001]);
+        DB::table('items')->insert(['itemID' => 987001, 'itemName2' => 'صنف اختبار النوع', 'is_active' => 1]);
+        DB::table('distributions')->insert(['id' => 987001, 'code' => 'DIST-TYPE-TEST', 'distribution_date' => '2026-11-25']);
+        DB::table('purchase_invoices')->insert(['purchase_invoice_id' => 987001, 'invoice_number' => 'PINV-TYPE-TEST', 'invoice_date' => '2026-11-25', 'account_id' => 987001, 'coin_id' => 987001, 'warehouse_id' => 987001]);
+        DB::table('inventory_movements')->insert(['movement_id' => 987001, 'display_id' => '987001', 'movement_type' => 'purchase', 'direction' => 'in', 'movement_date' => '2026-11-25', 'warehouse_id' => 987001]);
+        DB::table('inventory_movement_details')->insert(['movement_detail_id' => 987001, 'movement_id' => 987001, 'item_id' => 987001, 'warehouse_id' => 987001]);
+
         DB::table('distribution_details')->insert([
-            'distribution_id'     => 999999,
-            'purchase_invoice_id' => 999999,
-            'movement_id'         => 999999,
-            'movement_detail_id'  => 999999,
-            'customer_id'         => 999999,
+            'distribution_id'     => 987001,
+            'purchase_invoice_id' => 987001,
+            'movement_id'         => 987001,
+            'movement_detail_id'  => 987001,
+            'customer_id'         => 987001,
             'type_id'             => $type->id,
         ]);
-        DB::statement('SET foreign_key_checks = 1');
 
         $response = $this->deleteJson(route('types.destroy', ['type' => $type->id]));
 

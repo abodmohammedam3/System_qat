@@ -30,22 +30,37 @@ return new class extends Migration
         // ============================================
         // 2) حذف الأعمدة القديمة (إن وُجدت)
         // ============================================
-        Schema::table('purchase_invoices', function (Blueprint $table) {
+        // entryID مُشار إليه بمفتاح أجنبي (entryID ← journal_entries):
+        //   - MySQL يحذف العمود مع الـ FK — نُبقي السلوك الأصلي (إعادة ترتيب الأعمدة)
+        //   - SQLite يرفض حذف عمود مُشار إليه بمفتاح أجنلى (خطأ "unknown column
+        //     \"entryID\" in foreign key definition") — نُتخطى الحذف لأن الغاية
+        //     من الحذف إعادة الترتيب فقط (لا قيمة وظيفية)
+        $entryIdExists = Schema::hasColumn('purchase_invoices', 'entryID');
+        $canDropEntryId = $entryIdExists
+            && DB::connection()->getDriverName() === 'mysql';
+
+        Schema::table('purchase_invoices', function (Blueprint $table) use ($canDropEntryId) {
             $this->dropColumnIfExists($table, 'purchase_invoices', 'created_by');
             $this->dropColumnIfExists($table, 'purchase_invoices', 'updated_by');
             $this->dropColumnIfExists($table, 'purchase_invoices', 'is_posted');
             $this->dropColumnIfExists($table, 'purchase_invoices', 'posted_at');
             $this->dropColumnIfExists($table, 'purchase_invoices', 'posted_by');
-            $this->dropColumnIfExists($table, 'purchase_invoices', 'entryID');
+
+            if ($canDropEntryId) {
+                $this->dropColumnIfExists($table, 'purchase_invoices', 'entryID');
+            }
         });
 
         // ============================================
         // 3) إضافة الأعمدة الجديدة
         // ============================================
-        Schema::table('purchase_invoices', function (Blueprint $table) {
-            $table->unsignedBigInteger('entryID')
-                  ->nullable()
-                  ->after('purchase_invoice_id');
+        Schema::table('purchase_invoices', function (Blueprint $table) use ($entryIdExists) {
+            // أُضيف فقط عند عدم وجوده — على SQLite يبقى العمود الحالي مكانه
+            if (! $entryIdExists) {
+                $table->unsignedBigInteger('entryID')
+                      ->nullable()
+                      ->after('purchase_invoice_id');
+            }
 
             $table->unsignedBigInteger('created_by')
                   ->nullable()
@@ -112,14 +127,19 @@ return new class extends Migration
         $this->dropIndexIfExists('purchase_invoices', 'idx_pi_is_posted');
         $this->dropIndexIfExists('purchase_invoices', 'idx_pi_created_by');
 
-        // حذف الأعمدة
-        Schema::table('purchase_invoices', function (Blueprint $table) {
+        // حذف الأعمدة — entryID على SQLite مُشار إليه بمفتاح أجنلى ولا يمكن حذفه
+        $canDropEntryId = Schema::hasColumn('purchase_invoices', 'entryID')
+            && DB::connection()->getDriverName() === 'mysql';
+
+        Schema::table('purchase_invoices', function (Blueprint $table) use ($canDropEntryId) {
+            if ($canDropEntryId) {
+                $this->dropColumnIfExists($table, 'purchase_invoices', 'entryID');
+            }
             $this->dropColumnIfExists($table, 'purchase_invoices', 'posted_by');
             $this->dropColumnIfExists($table, 'purchase_invoices', 'posted_at');
             $this->dropColumnIfExists($table, 'purchase_invoices', 'is_posted');
             $this->dropColumnIfExists($table, 'purchase_invoices', 'updated_by');
             $this->dropColumnIfExists($table, 'purchase_invoices', 'created_by');
-            $this->dropColumnIfExists($table, 'purchase_invoices', 'entryID');
         });
     }
 
@@ -130,28 +150,31 @@ return new class extends Migration
     /**
      * حذف عمود فقط إذا كان موجودًا
      */
-       private function dropColumnIfExists(Blueprint $table, string 	$tableName, string $column): void
+       private function dropColumnIfExists(Blueprint $table, string     $tableName, string $column): void
     {
         if (!Schema::hasColumn($tableName, $column)) {
             return;
         }
 
         // احذف الـ FK المرتبط بالعمود (إن وُجد) قبل حذف العمود
-        try {
-            $foreignKeys = \DB::select("
-                SELECT CONSTRAINT_NAME
-                FROM information_schema.KEY_COLUMN_USAGE
-                WHERE TABLE_SCHEMA = DATABASE()
-                  AND TABLE_NAME = ?
-                  AND COLUMN_NAME = ?
-                  AND REFERENCED_TABLE_NAME IS NOT NULL
-            ", [$tableName, $column]);
+        // — استعلام information_schema خاص بـ MySQL فقط؛ على SQLite يُتجاهل
+        if (DB::connection()->getDriverName() === 'mysql') {
+            try {
+                $foreignKeys = \DB::select("
+                    SELECT CONSTRAINT_NAME
+                    FROM information_schema.KEY_COLUMN_USAGE
+                    WHERE TABLE_SCHEMA = DATABASE()
+                      AND TABLE_NAME = ?
+                      AND COLUMN_NAME = ?
+                      AND REFERENCED_TABLE_NAME IS NOT NULL
+                ", [$tableName, $column]);
 
-            foreach ($foreignKeys as $fk) {
-                \DB::statement("ALTER TABLE `{$tableName}` DROP FOREIGN KEY `{$fk->CONSTRAINT_NAME}`");
+                foreach ($foreignKeys as $fk) {
+                    \DB::statement("ALTER TABLE `{$tableName}` DROP FOREIGN KEY `{$fk->CONSTRAINT_NAME}`");
+                }
+            } catch (\Throwable $e) {
+                // تجاهل
             }
-        } catch (\Throwable $e) {
-            // تجاهل
         }
 
         $table->dropColumn($column);

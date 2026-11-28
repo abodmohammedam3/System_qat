@@ -26,6 +26,14 @@ return new class extends Migration
 {
     public function up(): void
     {
+        // حذف المفاتيح الأجنبية بالاسم غير مدعوم في SQLite (إعادة بناء الجدول
+        // فقط)، والتهجير موجّه لتحصين قواعد MySQL القائمة — يُتخطى على
+        // SQLite (قاعدة اختبار جديدة بلا بيانات تاريخية، والمفاتيح تُنشأ
+        // بالصورة الأساسية من تهجيرات الإنشاء نفسها)
+        if (DB::connection()->getDriverName() !== 'mysql') {
+            return;
+        }
+
         // ─────────────────────────────────────────────────────
         // 1) سندات القبض: cascade → restrict على FK دليل الحسابات
         //    (الأعمدة الحالية: creditAccountID / debitAccountID)

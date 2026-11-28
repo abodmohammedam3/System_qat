@@ -74,6 +74,7 @@ class UnitService
                     'conversion_factor' => isset($data['conversion_factor']) && (float) $data['conversion_factor'] > 0
                         ? (float) $data['conversion_factor']
                         : 1,
+                    'unit_type'  => $data['unit_type'] ?? Unit::TYPE_UNCLASSIFIED,
                     'is_active'  => 1,
                     'created_by' => auth()->id(),
                     'updated_by' => auth()->id(),
@@ -97,6 +98,7 @@ class UnitService
                     'conversion_factor' => isset($data['conversion_factor']) && (float) $data['conversion_factor'] > 0
                         ? (float) $data['conversion_factor']
                         : 1,
+                    'unit_type'  => $data['unit_type'] ?? $unit->unit_type ?? Unit::TYPE_UNCLASSIFIED,
                     'updated_by' => auth()->id(),
                 ]);
 

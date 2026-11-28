@@ -25,6 +25,8 @@ class UnitStoreRequest extends FormRequest
         return [
             'UnitName' => ['required', 'string', 'max:255', 'unique:units,UnitName'],
             'conversion_factor' => ['nullable', 'numeric', 'min:0', 'max:9999999999'],
+            // نوع الوحدة إلزامي عند الإنشاء: وزن / عدّ / غير مصنفة
+            'unit_type' => ['required', 'string', 'in:' . implode(',', \App\Models\Inventory\Unit::TYPES)],
         ];
     }
 
@@ -33,6 +35,8 @@ class UnitStoreRequest extends FormRequest
         return [
             'UnitName.required' => 'اسم الوحدة مطلوب',
             'UnitName.unique'   => 'هذه الوحدة موجودة بالفعل',
+            'unit_type.required' => 'نوع الوحدة مطلوب (وزن / عدّ / غير مصنفة)',
+            'unit_type.in'       => 'نوع الوحدة غير صحيح — القيم المسموحة: weight / counting / unclassified',
         ];
     }
 

@@ -18,6 +18,8 @@ class UnitResource extends JsonResource
             'UnitName'   => $this->UnitName,
             'is_active'  => (int) $this->is_active,
             'conversion_factor' => (float) ($this->conversion_factor ?? 1),
+            'unit_type'  => $this->unit_type ?? \App\Models\Inventory\Unit::TYPE_UNCLASSIFIED,
+            'type_label' => $this->typeLabel(),
             'created_by' => $this->created_by,
             'updated_by' => $this->updated_by,
         ];

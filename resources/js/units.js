@@ -6,6 +6,14 @@ let unitsData = [];
 let editingUnitId = null;
 let deletingUnitId = null;
 
+const UNIT_TYPE_LABELS = {
+    weight: 'وزن',
+    counting: 'عدّ',
+    unclassified: 'غير مصنفة',
+};
+
+const unitTypeLabel = (t) => UNIT_TYPE_LABELS[t] || 'غير مصنفة';
+
 /* Pagination (limit 100 + بحث prefix من الخادم) */
 let unitsPage = 1;
 let unitsLastPage = 1;
@@ -114,11 +122,13 @@ function renderUnits(data) {
         row.dataset.id = unit.UnitID;
         row.dataset.name = unit.UnitName;
         row.dataset.factor = unit.conversion_factor ?? 1;
+        row.dataset.type = unit.unit_type || 'unclassified';
         row.dataset.active = isAct ? 1 : 0;
 
-        /* الرقم التسلسلي واسم الوحدة ومعامل التحويل */
+        /* الرقم التسلسلي واسم الوحدة والنوع ومعامل التحويل */
         row.querySelector('.row-index').textContent = i + 1;
         row.querySelector('.row-name').textContent = unit.UnitName;
+        row.querySelector('.row-type').textContent = unitTypeLabel(unit.unit_type);
         row.querySelector('.row-factor').textContent = unit.conversion_factor ?? 1;
 
         /* زر الحالة */
@@ -215,6 +225,7 @@ function openUnitModal() {
 
     document.getElementById('unitForm').reset();
     document.getElementById('unitID').value = '';
+    document.getElementById('unitType').value = '';
 
     const modalEl =
         document.getElementById('unitModal');
@@ -244,6 +255,7 @@ function editUnit(btn) {
 
     document.getElementById('unitID').value = row.dataset.id;
     document.getElementById('unitName').value = row.dataset.name;
+    document.getElementById('unitType').value = row.dataset.type || 'unclassified';
     document.getElementById('unitConversionFactor').value = row.dataset.factor || 1;
 
     const modalEl =
@@ -275,11 +287,22 @@ async function saveUnit() {
         document.getElementById('unitName')
             .value.trim();
 
+    const unitType =
+        document.getElementById('unitType')
+            .value;
+
+    const conversionFactor = Math.max(
+        0,
+        parseFloat(document.getElementById('unitConversionFactor')?.value) || 1
+    );
+
     const isEdit =
         editingUnitId !== null;
 
     /* =====================================================
-       التحقق من عدم وجود تعديل
+       التحقق من عدم وجود تعديل — يقارن الاسم والنوع
+       ومعامل التحويل جميعًا (كان يقارن الاسم فقط ولا يكتشف
+       تغيير معامل التحويل أو النوع)
     ===================================================== */
     if (isEdit) {
 
@@ -293,7 +316,20 @@ async function saveUnit() {
             const originalName =
                 row.dataset.name?.trim() || '';
 
-            if (unitName === originalName) {
+            const originalType =
+                row.dataset.type || 'unclassified';
+
+            const originalFactor =
+                String(parseFloat(row.dataset.factor ?? 1));
+
+            const newFactor =
+                String(conversionFactor);
+
+            if (
+                unitName === originalName
+                && unitType === originalType
+                && newFactor === originalFactor
+            ) {
 
                 showSystemToast(
                     'لم يتم إجراء أي تعديل على بيانات الوحدة.',
@@ -307,7 +343,8 @@ async function saveUnit() {
 
     const payload = {
         UnitName: unitName,
-        conversion_factor: Math.max(0, parseFloat(document.getElementById('unitConversionFactor')?.value) || 1),
+        unit_type: unitType,
+        conversion_factor: conversionFactor,
     };
 
     const url =

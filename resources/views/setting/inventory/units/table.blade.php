@@ -16,6 +16,7 @@
                     <tr class="text-center">
                         <th style="width: 60px;">الرقم</th>
                         <th>اسم الوحدة</th>
+                        <th style="width: 110px;">النوع</th>
                         <th style="width: 140px;">معامل التحويل (جرام)</th>
                         <th style="width: 120px;">الحالة</th>
                         <th style="width: 180px;" class="no-print">الإجراءات</th>
@@ -27,10 +28,12 @@
                             data-id="{{ $unit->UnitID }}"
                             data-name="{{ $unit->UnitName }}"
                             data-factor="{{ $unit->conversion_factor ?? 1 }}"
+                            data-type="{{ $unit->unit_type ?? 'unclassified' }}"
                             data-active="{{ $unit->is_active ? 1 : 0 }}">
 
                             <td>{{ $loop->iteration }}</td>
                             <td class="row-name text-center">{{ $unit->UnitName }}</td>
+                            <td class="row-type text-center">{{ $unit->typeLabel() }}</td>
                             <td class="row-factor text-center">{{ $unit->conversion_factor ?? 1 }}</td>
                             <td class="row-status">
                                 <button type="button"
@@ -55,7 +58,7 @@
                         </tr>
                     @empty
                         <tr id="emptyUnitRow">
-                            <td colspan="4" class="text-center text-muted py-5">
+                            <td colspan="6" class="text-center text-muted py-5">
                                 <i class="bi bi-rulers fs-2 d-block mb-2"></i>
                                 لا توجد وحدات مسجلة
                             </td>
@@ -83,6 +86,8 @@
         <td class="row-index"></td>
 
         <td class="row-name text-center"></td>
+
+        <td class="row-type text-center"></td>
 
         <td class="row-factor text-center"></td>
 
@@ -118,7 +123,7 @@
 {{-- قالب صف "لا توجد بيانات" --}}
 <template id="emptyUnitRowTemplate">
     <tr>
-        <td colspan="4" class="text-center text-muted py-5">
+        <td colspan="6" class="text-center text-muted py-5">
             <i class="bi bi-rulers fs-2 d-block mb-2"></i>
             لا توجد وحدات مسجلة
         </td>

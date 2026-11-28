@@ -20,17 +20,28 @@ return new class extends Migration
             return;
         }
 
-        Schema::table('purchase_invoice_details', function (Blueprint $table) {
+        // حذف كل الفهارس المبنية على عمود type_id قبل حذف العمود نفسه:
+        // MySQL يسقط الفهارس تلقائياً مع العمود، لكن SQLite يرفض حذف عمود
+        // ما زالت تفهرسه (مثل idx_pid_type_id من تهجير 2026_10_12_165636)
+        $typeIdIndexes = collect(Schema::getIndexes('purchase_invoice_details'))
+            ->filter(fn ($idx) => in_array('type_id', (array) ($idx['columns'] ?? []), true))
+            ->pluck('name')
+            ->values()
+            ->all();
+
+        Schema::table('purchase_invoice_details', function (Blueprint $table) use ($typeIdIndexes) {
             if (Schema::hasColumn('purchase_invoice_details', 'type_id')) {
                 try {
                     $table->dropForeign(['type_id']);
                 } catch (\Throwable $e) {
-                    // المفتاح الأجنبي غير موجود — نتجاهل
+                    // المفتاح الأجنبي غير موجود أو غير مدعوم على SQLite — نتجاهل
                 }
-                try {
-                    $table->dropIndex('purchase_invoice_details_type_id_index');
-                } catch (\Throwable $e) {
-                    // الفهرس غير موجود — نتجاهل
+                foreach ($typeIdIndexes as $idxName) {
+                    try {
+                        $table->dropIndex($idxName);
+                    } catch (\Throwable $e) {
+                        // الفهرس غير موجود — نتجاهل
+                    }
                 }
             }
         });
