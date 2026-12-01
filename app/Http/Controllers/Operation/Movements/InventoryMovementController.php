@@ -346,16 +346,23 @@ class InventoryMovementController extends Controller
                     return response()->json(['message' => 'تفاصيل عملية الفرز غير مكتملة'], 422);
                 }
 
+                $reverseSupplierId = $inDetail->supplier_account_id ? (int) $inDetail->supplier_account_id : null;
+
                 // ✅ فحص رصيد الوحدة الناتجة (لأنها ستُصرف عند العكس)
                 $this->inventoryService->lockStockRows([[
-                    'item_id' => (int) $inDetail->item_id,
-                    'warehouse_id' => (int) $inDetail->warehouse_id,
-                    'unit_id' => (int) $inDetail->unit_id,
+                    'item_id'             => (int) $inDetail->item_id,
+                    'warehouse_id'        => (int) $inDetail->warehouse_id,
+                    'unit_id'             => (int) $inDetail->unit_id,
+                    'supplier_account_id' => $reverseSupplierId,
                 ]]);
 
-                $availableOutput = $this->inventoryService->availableQuantity(
-                    (int) $inDetail->item_id, (int) $inDetail->warehouse_id, (int) $inDetail->unit_id
-                );
+                $availableOutput = $reverseSupplierId !== null
+                    ? $this->inventoryService->availableQuantityForSupplier(
+                        (int) $inDetail->item_id, (int) $inDetail->warehouse_id, (int) $inDetail->unit_id, $reverseSupplierId
+                    )
+                    : $this->inventoryService->availableQuantity(
+                        (int) $inDetail->item_id, (int) $inDetail->warehouse_id, (int) $inDetail->unit_id
+                    );
 
                 if ($availableOutput < (float) $inDetail->quantity) {
                     return response()->json([
@@ -381,15 +388,16 @@ class InventoryMovementController extends Controller
                 ]);
 
                 InventoryMovementDetail::create([
-                    'movement_id'  => $reverseOutMovement->movement_id,
-                    'item_id'      => $inDetail->item_id,
-                    'type_id'      => $inDetail->type_id,
-                    'unit_id'      => $inDetail->unit_id,
-                    'code'         => $inDetail->code,
-                    'warehouse_id' => $inDetail->warehouse_id,
-                    'quantity'     => $inDetail->quantity,
-                    'unit_cost'    => $inDetail->unit_cost,
-                    'total'        => $inDetail->total,
+                    'movement_id'         => $reverseOutMovement->movement_id,
+                    'item_id'             => $inDetail->item_id,
+                    'type_id'             => $inDetail->type_id,
+                    'unit_id'             => $inDetail->unit_id,
+                    'code'                => $inDetail->code,
+                    'warehouse_id'        => $inDetail->warehouse_id,
+                    'supplier_account_id' => $inDetail->supplier_account_id,
+                    'quantity'            => $inDetail->quantity,
+                    'unit_cost'           => $inDetail->unit_cost,
+                    'total'               => $inDetail->total,
                 ]);
 
                 $nextDisplayId++;
@@ -409,15 +417,16 @@ class InventoryMovementController extends Controller
                 ]);
 
                 InventoryMovementDetail::create([
-                    'movement_id'  => $reverseInMovement->movement_id,
-                    'item_id'      => $outDetail->item_id,
-                    'type_id'      => $outDetail->type_id,
-                    'unit_id'      => $outDetail->unit_id,
-                    'code'         => $outDetail->code,
-                    'warehouse_id' => $outDetail->warehouse_id,
-                    'quantity'     => $outDetail->quantity,
-                    'unit_cost'    => $outDetail->unit_cost,
-                    'total'        => $outDetail->total,
+                    'movement_id'         => $reverseInMovement->movement_id,
+                    'item_id'             => $outDetail->item_id,
+                    'type_id'             => $outDetail->type_id,
+                    'unit_id'             => $outDetail->unit_id,
+                    'code'                => $outDetail->code,
+                    'warehouse_id'        => $outDetail->warehouse_id,
+                    'supplier_account_id' => $outDetail->supplier_account_id,
+                    'quantity'            => $outDetail->quantity,
+                    'unit_cost'           => $outDetail->unit_cost,
+                    'total'               => $outDetail->total,
                 ]);
 
                 // ✅ 3) احذف الحركات الأصلية (بعد إنشاء المعكوسة)
@@ -673,101 +682,181 @@ class InventoryMovementController extends Controller
             return $this->batchesByInvoice((int) $invoiceId);
         }
 
-        // ⬇️ أضفنا sub-query يجلب أحدث مستند فرز لكل مجموعة
-        // <=> (مساواة آمنة مع NULL) خاصة بـ MySQL — مكافئها في SQLite هو IS
-        $nullSafe = DB::connection()->getDriverName() === 'mysql' ? '<=>' : 'IS';
-
-        $combinations = DB::table('inventory_movement_details as imd')
+        $inDetails = DB::table('inventory_movement_details as imd')
             ->join('inventory_movements as im', 'im.movement_id', '=', 'imd.movement_id')
             ->leftJoin('characcount as ca', 'ca.accountID', '=', 'imd.supplier_account_id')
             ->join('items as it', 'it.itemID', '=', 'imd.item_id')
             ->where('it.is_active', 1)
+            ->where('im.direction', 'in')
+            ->orderBy('imd.movement_detail_id')
             ->select(
+                'imd.movement_detail_id',
                 'imd.item_id', 'imd.type_id', 'imd.warehouse_id', 'imd.unit_id', 'imd.supplier_account_id',
                 'ca.accName as supplier_name',
-                DB::raw("SUM(CASE WHEN im.direction = 'in' THEN imd.quantity ELSE 0 END) as total_in"),
-                DB::raw("SUM(CASE WHEN im.direction = 'out' AND im.movement_type != '" . InventoryMovement::TYPE_SALE_DISTRIBUTION . "' THEN imd.quantity ELSE 0 END) as total_out"),
-                DB::raw("(
-                    SELECT im2.document_number
-                    FROM inventory_movement_details imd2
-                    JOIN inventory_movements im2 ON im2.movement_id = imd2.movement_id
-                    WHERE imd2.item_id = imd.item_id
-                      AND imd2.type_id {$nullSafe} imd.type_id
-                      AND imd2.warehouse_id = imd.warehouse_id
-                      AND imd2.unit_id {$nullSafe} imd.unit_id
-                      AND imd2.supplier_account_id {$nullSafe} imd.supplier_account_id
-                      AND im2.movement_type = 'sorting_in'
-                      AND im2.document_number IS NOT NULL
-                      AND im2.document_number NOT LIKE 'REV-%'
-                    ORDER BY imd2.movement_detail_id DESC
-                    LIMIT 1
-                ) AS sort_document_number")
+                'imd.code', 'imd.quantity', 'imd.unit_cost', 'imd.sale_price', 'imd.min_price', 'imd.max_price',
+                'im.movement_type', 'im.document_number'
             )
-            ->groupBy('imd.item_id', 'imd.type_id', 'imd.warehouse_id', 'imd.unit_id', 'imd.supplier_account_id', 'ca.accName')
-            ->get()
-            ->filter(fn($c) => ((float) $c->total_in - (float) $c->total_out) > 0.000001)
-            ->values();
+            ->get();
 
-        if ($combinations->isEmpty()) {
+        if ($inDetails->isEmpty()) {
             return response()->json(['success' => true, 'data' => []]);
         }
 
-        $itemIds      = $combinations->pluck('item_id')->unique()->filter()->values()->toArray();
-        $typeIds      = $combinations->pluck('type_id')->unique()->filter()->values()->toArray();
-        $warehouseIds = $combinations->pluck('warehouse_id')->unique()->filter()->values()->toArray();
-        $unitIds      = $combinations->pluck('unit_id')->unique()->filter()->values()->toArray();
+        $outDetails = DB::table('inventory_movement_details as imd')
+            ->join('inventory_movements as im', 'im.movement_id', '=', 'imd.movement_id')
+            ->where('im.direction', 'out')
+            ->where('im.movement_type', '!=', InventoryMovement::TYPE_SALE_DISTRIBUTION)
+            ->select(
+                'imd.item_id', 'imd.type_id', 'imd.warehouse_id', 'imd.unit_id', 'imd.supplier_account_id',
+                'imd.lot_source_detail_id', 'imd.quantity'
+            )
+            ->get();
+
+        $groupKeyOf = static function ($row): string {
+            $t = $row->type_id !== null ? $row->type_id : 'null';
+            $u = $row->unit_id !== null ? $row->unit_id : 'null';
+            $s = $row->supplier_account_id !== null ? $row->supplier_account_id : 'null';
+            return "{$row->item_id}:{$t}:{$row->warehouse_id}:{$u}:{$s}";
+        };
+
+        // 1) تجميع الصادر المرتبط بدفعة محددة (lot_source_detail_id) + الصادر العام للمجموعة
+        $outBySource = [];
+        $outByGroup  = [];
+        foreach ($outDetails as $o) {
+            $q = (float) $o->quantity;
+            if ($o->lot_source_detail_id !== null) {
+                $sid = (int) $o->lot_source_detail_id;
+                $outBySource[$sid] = ($outBySource[$sid] ?? 0.0) + $q;
+            } else {
+                $gk = $groupKeyOf($o);
+                $outByGroup[$gk] = ($outByGroup[$gk] ?? 0.0) + $q;
+            }
+        }
+
+        // 2) احتساب المتبقي لكل دفعة دخول (خصم المرتبط أولاً ثم FIFO للصادر العام)
+        $remainingById = [];
+        $inByGroup     = [];
+        $sortDocByGroup = [];
+
+        foreach ($inDetails as $in) {
+            $id  = (int) $in->movement_detail_id;
+            $gk  = $groupKeyOf($in);
+            $qty = (float) $in->quantity;
+
+            if (isset($outBySource[$id])) {
+                $deduct = min($qty, $outBySource[$id]);
+                $qty   -= $deduct;
+                $leftoverOut = $outBySource[$id] - $deduct;
+                if ($leftoverOut > 0.000001) {
+                    $outByGroup[$gk] = ($outByGroup[$gk] ?? 0.0) + $leftoverOut;
+                }
+            }
+
+            $remainingById[$id] = $qty;
+            $inByGroup[$gk][]   = $in;
+
+            if ($in->movement_type === InventoryMovement::TYPE_SORTING_IN
+                && $in->document_number !== null
+                && !str_starts_with($in->document_number, 'REV-')) {
+                $sortDocByGroup[$gk] = $in->document_number;
+            }
+        }
+
+        foreach ($outByGroup as $gk => $outQty) {
+            if ($outQty <= 0.000001 || empty($inByGroup[$gk])) {
+                continue;
+            }
+            $remOut = $outQty;
+            foreach ($inByGroup[$gk] as $in) {
+                if ($remOut <= 0.000001) break;
+                $id = (int) $in->movement_detail_id;
+                $avail = $remainingById[$id] ?? 0.0;
+                if ($avail <= 0.000001) continue;
+                $take = min($avail, $remOut);
+                $remainingById[$id] = $avail - $take;
+                $remOut -= $take;
+            }
+        }
+
+        // 3) دمج الدفعات المتبقية ذات السعر والتكلفة المتطابقين فقط، وفصل الدفعات مختلفة السعر
+        $activeBuckets = [];
+        foreach ($inDetails as $in) {
+            $id  = (int) $in->movement_detail_id;
+            $rem = $remainingById[$id] ?? 0.0;
+            if ($rem <= 0.000001) continue;
+
+            $gk       = $groupKeyOf($in);
+            $costKey  = number_format((float) $in->unit_cost, 4, '.', '');
+            $saleKey  = number_format((float) ($in->sale_price ?? 0), 4, '.', '');
+            $bucketKey = "{$gk}|{$costKey}|{$saleKey}";
+
+            if (!isset($activeBuckets[$bucketKey])) {
+                $activeBuckets[$bucketKey] = [
+                    'group_key'           => $gk,
+                    'batch_ids'           => [$id],
+                    'item_id'             => (int) $in->item_id,
+                    'type_id'             => $in->type_id !== null ? (int) $in->type_id : null,
+                    'warehouse_id'        => (int) $in->warehouse_id,
+                    'unit_id'             => $in->unit_id !== null ? (int) $in->unit_id : null,
+                    'supplier_account_id' => $in->supplier_account_id !== null ? (int) $in->supplier_account_id : null,
+                    'supplier_name'       => $in->supplier_name ?? '',
+                    'code'                => $in->code ?? '',
+                    'quantity'            => $rem,
+                    'unit_cost'           => (float) $in->unit_cost,
+                    'sale_price'          => $in->sale_price !== null ? (float) $in->sale_price : 0.0,
+                    'min_price'           => $in->min_price !== null ? (float) $in->min_price : 0.0,
+                    'max_price'           => $in->max_price !== null ? (float) $in->max_price : 0.0,
+                    'sort_document_number'=> $sortDocByGroup[$gk] ?? null,
+                    '_order'              => $id,
+                ];
+            } else {
+                $activeBuckets[$bucketKey]['batch_ids'][] = $id;
+                $activeBuckets[$bucketKey]['quantity']   += $rem;
+                $activeBuckets[$bucketKey]['code']        = $in->code ?? $activeBuckets[$bucketKey]['code'];
+                $activeBuckets[$bucketKey]['_order']      = $id;
+            }
+        }
+
+        if (empty($activeBuckets)) {
+            return response()->json(['success' => true, 'data' => []]);
+        }
+
+        $buckets      = array_values($activeBuckets);
+        $itemIds      = collect($buckets)->pluck('item_id')->unique()->filter()->values()->toArray();
+        $typeIds      = collect($buckets)->pluck('type_id')->unique()->filter()->values()->toArray();
+        $warehouseIds = collect($buckets)->pluck('warehouse_id')->unique()->filter()->values()->toArray();
+        $unitIds      = collect($buckets)->pluck('unit_id')->unique()->filter()->values()->toArray();
 
         $items      = \App\Models\Inventory\Item::whereIn('itemID', $itemIds)->pluck('itemName2', 'itemID')->toArray();
         $types      = \App\Models\Inventory\Type::whereIn('id', $typeIds)->pluck('name', 'id')->toArray();
         $warehouses = \App\Models\Inventory\Stock::whereIn('StockID', $warehouseIds)->pluck('StockName', 'StockID')->toArray();
         $units      = \App\Models\Inventory\Unit::whereIn('UnitID', $unitIds)->pluck('UnitName', 'UnitID')->toArray();
 
-        $latestIds = DB::table('inventory_movement_details as imd')
-            ->join('inventory_movements as im', 'im.movement_id', '=', 'imd.movement_id')
-            ->where('im.direction', 'in')
-            ->groupBy('imd.item_id', 'imd.type_id', 'imd.warehouse_id', 'imd.unit_id', 'imd.supplier_account_id')
-            ->selectRaw('MAX(imd.movement_detail_id) as max_id')
-            ->pluck('max_id')->toArray();
-
-        $latestDetails = InventoryMovementDetail::whereIn('movement_detail_id', $latestIds)->get()
-            ->keyBy(function ($d) {
-                $typeKey = $d->type_id !== null ? $d->type_id : 'null';
-                $unitKey = $d->unit_id !== null ? $d->unit_id : 'null';
-                $supKey  = $d->supplier_account_id !== null ? $d->supplier_account_id : 'null';
-                return "{$d->item_id}:{$typeKey}:{$d->warehouse_id}:{$unitKey}:{$supKey}";
-            });
-
         $rows = [];
-        foreach ($combinations as $c) {
-            $typeKey = $c->type_id !== null ? $c->type_id : 'null';
-            $unitKey = $c->unit_id !== null ? $c->unit_id : 'null';
-            $supKey  = $c->supplier_account_id !== null ? $c->supplier_account_id : 'null';
-            $lookupKey = "{$c->item_id}:{$typeKey}:{$c->warehouse_id}:{$unitKey}:{$supKey}";
-            $last = $latestDetails->get($lookupKey);
-
-            $sortDoc = $c->sort_document_number ?? null;
+        foreach ($buckets as $b) {
+            $sortDoc = $b['sort_document_number'];
 
             $rows[] = [
-                'batch_id'       => null,
-                'item_id'        => (int) $c->item_id,
-                'item_name'      => $items[$c->item_id] ?? '',
-                'type_id'        => $c->type_id !== null ? (int) $c->type_id : null,
-                'type_name'      => $c->type_id !== null ? ($types[$c->type_id] ?? '') : '',
-                'warehouse_id'   => (int) $c->warehouse_id,
-                'warehouse_name' => $warehouses[$c->warehouse_id] ?? '',
-                'unit_id'        => $c->unit_id !== null ? (int) $c->unit_id : null,
-                'unit_name'      => $c->unit_id !== null ? ($units[$c->unit_id] ?? '') : '',
-                'supplier_account_id' => $c->supplier_account_id !== null ? (int) $c->supplier_account_id : null,
-                'supplier_name'  => $c->supplier_name ?? '',
-                'code'           => $last->code ?? '',
-                'quantity'       => (float) $c->total_in - (float) $c->total_out,
-                'unit_cost'      => $last ? (float) $last->unit_cost : 0,
-                'sale_price'     => ($last && $last->sale_price !== null) ? (float) $last->sale_price : 0,
-                'min_price'      => ($last && $last->min_price !== null)  ? (float) $last->min_price  : 0,
-                'max_price'      => ($last && $last->max_price !== null)  ? (float) $last->max_price  : 0,
-                'is_sorted'      => $sortDoc !== null,
-                'document_number'=> $sortDoc,
-                '_order'         => $last ? (int) $last->movement_detail_id : 0,
+                'batch_id'            => count($b['batch_ids']) === 1 ? $b['batch_ids'][0] : null,
+                'item_id'             => $b['item_id'],
+                'item_name'           => $items[$b['item_id']] ?? '',
+                'type_id'             => $b['type_id'],
+                'type_name'           => $b['type_id'] !== null ? ($types[$b['type_id']] ?? '') : '',
+                'warehouse_id'        => $b['warehouse_id'],
+                'warehouse_name'      => $warehouses[$b['warehouse_id']] ?? '',
+                'unit_id'             => $b['unit_id'],
+                'unit_name'           => $b['unit_id'] !== null ? ($units[$b['unit_id']] ?? '') : '',
+                'supplier_account_id' => $b['supplier_account_id'],
+                'supplier_name'       => $b['supplier_name'],
+                'code'                => $b['code'],
+                'quantity'            => round($b['quantity'], 6),
+                'unit_cost'           => $b['unit_cost'],
+                'sale_price'          => $b['sale_price'],
+                'min_price'           => $b['min_price'],
+                'max_price'           => $b['max_price'],
+                'is_sorted'           => $sortDoc !== null,
+                'document_number'     => $sortDoc,
+                '_order'              => $b['_order'],
             ];
         }
 

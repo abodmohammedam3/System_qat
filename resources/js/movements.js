@@ -193,6 +193,8 @@ function isKiloUnit(unitName) {
 }
 
 function findDefaultPieceUnit() {
+    const byType = (cache.units || []).find(u => (u.unit_type || 'unclassified') === 'counting');
+    if (byType) return byType;
     for (const name of PIECE_UNIT_NAMES) {
         const found = cache.units.find(u => u.UnitName === name);
         if (found) return found;
@@ -1750,16 +1752,13 @@ async function deleteItemFromPricingModal() {
    الفرز من الأرصدة
    ========================================================================= */
 
-function sortingUnitFactor(fromName, toName) {
-    const norm = (n) => String(n || '').trim().toLowerCase();
-    const f = norm(fromName);
-    const t = norm(toName);
-
-    const isKilo = (s) => s.includes('كيلو') || s.includes('كجم') || s === 'kg' || s.includes('kilogram');
-    const isGram = (s) => s.includes('جرام') || s.includes('جم') || s === 'g' || s.includes('gram');
-
-    if (isKilo(f) && isGram(t)) return 1000;
-    if (isGram(f) && isKilo(t)) return 0.001;
+function sortingUnitFactor(fromUnit, toUnit) {
+    if (!fromUnit || !toUnit) return null;
+    if ((fromUnit.unit_type || '') === 'weight' && (toUnit.unit_type || '') === 'weight') {
+        const gf = parseFloat(fromUnit.conversion_factor);
+        const gt = parseFloat(toUnit.conversion_factor);
+        if (gf > 0 && gt > 0) return gf / gt;
+    }
     return null;
 }
 
@@ -1772,7 +1771,7 @@ function applySortingUnitConversion() {
 
     const fromUnit = (cache.units || []).find(u => String(u.UnitID) === String(fromSel.value));
     const toUnit = (cache.units || []).find(u => String(u.UnitID) === String(toSel.value));
-    const factor = sortingUnitFactor(fromUnit?.UnitName, toUnit?.UnitName);
+    const factor = sortingUnitFactor(fromUnit, toUnit);
 
     const inQty = parseFloat(inQtyEl.value) || 0;
     if (factor && inQty > 0 && outEl.dataset.userEdited !== '1') {
@@ -1788,6 +1787,9 @@ function populateSortingUnitSelects(rowData) {
     if (!fromSel || !toSel) return;
 
     const units = cache.units || [];
+    const classifiedUnits = units.filter(u => (u.unit_type || 'unclassified') !== 'unclassified');
+    const toUnits = classifiedUnits.length ? classifiedUnits : units;
+
     fromSel.replaceChildren();
     toSel.replaceChildren();
 
@@ -1796,7 +1798,9 @@ function populateSortingUnitSelects(rowData) {
         optFrom.value = u.UnitID;
         optFrom.textContent = u.UnitName ?? '';
         fromSel.appendChild(optFrom);
+    });
 
+    toUnits.forEach(u => {
         const optTo = document.createElement('option');
         optTo.value = u.UnitID;
         optTo.textContent = u.UnitName ?? '';
@@ -1806,8 +1810,10 @@ function populateSortingUnitSelects(rowData) {
     const rowUnitId = rowData.unit_id != null ? String(rowData.unit_id) : '';
     if (rowUnitId && units.some(u => String(u.UnitID) === rowUnitId)) {
         fromSel.value = rowUnitId;
+        fromSel.disabled = true;
     } else if (units.length) {
         fromSel.value = units[0].UnitID;
+        fromSel.disabled = false;
     }
 
     const pieceUnit = findDefaultPieceUnit();
@@ -1815,7 +1821,7 @@ function populateSortingUnitSelects(rowData) {
     if (pieceUnit && String(pieceUnit.UnitID) !== fromId) {
         toSel.value = pieceUnit.UnitID;
     } else {
-        const alternative = units.find(u => String(u.UnitID) !== fromId);
+        const alternative = toUnits.find(u => String(u.UnitID) !== fromId);
         if (alternative) toSel.value = alternative.UnitID;
     }
 

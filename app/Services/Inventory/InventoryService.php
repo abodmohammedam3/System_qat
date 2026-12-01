@@ -251,6 +251,7 @@ class InventoryService
                     ->select(
                         'inventory_movement_details.movement_detail_id',
                         'inventory_movement_details.supplier_account_id',
+                        'inventory_movement_details.unit_cost',
                         'inventory_movement_details.quantity as batch_quantity'
                     )
                     ->first();
@@ -300,12 +301,15 @@ class InventoryService
                     ->orderByDesc('inventory_movement_details.movement_detail_id')
                     ->select(
                         'inventory_movement_details.movement_detail_id',
-                        'inventory_movement_details.supplier_account_id'
+                        'inventory_movement_details.supplier_account_id',
+                        'inventory_movement_details.unit_cost'
                     )
                     ->first();
             }
 
-            $unitCostInput = $this->currentUnitCost($itemId, $typeId, $warehouseId, $inputUnitId);
+            $unitCostInput = ($sourceDetail && (float) ($sourceDetail->unit_cost ?? 0) > 0)
+                ? (float) $sourceDetail->unit_cost
+                : $this->currentUnitCost($itemId, $typeId, $warehouseId, $inputUnitId);
             if ($unitCostInput <= 0) {
                 throw ValidationException::withMessages([
                     'item_id' => 'لا يوجد سجل تكلفة صالح لهذا الصنف في الوحدة المحددة لهذا المورد',
