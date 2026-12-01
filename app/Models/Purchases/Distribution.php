@@ -56,25 +56,25 @@ class Distribution extends Model
     }
 
     /**
-     * ✅ توليد رقم توزيع فريد مع قفل الصف لمنع التكرار.
+     * ✅ توليد رقم توزيع تسلسلي (رقم فقط) مع قفل الصف لمنع التكرار.
      * يجب أن يُستدعى داخل DB::transaction.
      */
     public static function nextCode(): string
     {
-        $year   = now()->format('Y');
-        $prefix = "DIST-{$year}-";
-
-        $last = static::whereYear('created_at', $year)
-            ->where('code', 'like', $prefix . '%')
+        $last = static::query()
             ->orderByDesc('id')
             ->lockForUpdate()
             ->value('code');
 
         $seq = 1;
-        if ($last && preg_match('/DIST-'.$year.'-(\d+)/', $last, $m)) {
-            $seq = (int) $m[1] + 1;
+        if ($last !== null) {
+            if (ctype_digit((string) $last)) {
+                $seq = (int) $last + 1;
+            } elseif (preg_match('/(\d+)$/', (string) $last, $m)) {
+                $seq = (int) $m[1] + 1;
+            }
         }
 
-        return sprintf('DIST-%s-%04d', $year, $seq);
+        return (string) $seq;
     }
 }

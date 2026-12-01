@@ -844,7 +844,7 @@ class InventoryMovementController extends Controller
 
         $distributed = DB::table('distribution_details')
             ->whereIn('movement_detail_id', $allBatchIds)
-            ->select('movement_detail_id', DB::raw('SUM(quantity) as total'))
+            ->select('movement_detail_id', DB::raw('SUM(CASE WHEN quantity_base > 0 THEN quantity_base ELSE quantity END) as total'))
             ->groupBy('movement_detail_id')
             ->pluck('total', 'movement_detail_id');
 

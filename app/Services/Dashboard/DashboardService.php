@@ -479,8 +479,10 @@ class DashboardService
         $query = DistributionDetail::query()
             ->join('distributions', 'distributions.id', '=', 'distribution_details.distribution_id')
             ->whereDate('distributions.distribution_date', $date)
+            ->select('distribution_details.*')
             ->with([
                 'customer:CustomersID,CustomersName2,CusPhone,accountID',
+                'type:id,name',
                 'purchaseInvoice:purchase_invoice_id,exchange_rate,coin_id',
                 'movementDetail:movement_detail_id,item_id,type_id,unit_id,code,quantity,lot_source_detail_id',
                 'movementDetail.type:id,name',
@@ -559,7 +561,7 @@ class DashboardService
                 'code'        => (string) ($md?->code ?? ''),
                 'sale_price'  => $salePrice,
                 'line_total'  => round($qty * $salePrice, 2),
-                'type_name'   => (string) ($md?->type?->name ?? ''),
+                'type_name'   => (string) ($d->type?->name ?? $md?->type?->name ?? ''),
                 'unit_name'   => (string) ($md?->unit?->UnitName ?? ''),
                 'is_invoiced' => $d->sales_invoice_id !== null,
                 'weight_kg'   => $kg,

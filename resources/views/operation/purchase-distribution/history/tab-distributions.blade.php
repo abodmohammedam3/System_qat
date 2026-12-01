@@ -5,7 +5,7 @@
         <div class="col-md-3">
             <label class="form-label small text-muted mb-1">بحث برقم التوزيع</label>
             <input type="text" class="form-control form-control-sm"
-                   id="fSearch" placeholder="مثال: DIST-2026-0001">
+                   id="fSearch" placeholder="مثال: 1">
         </div>
         <div class="col-md-2">
             <label class="form-label small text-muted mb-1">من تاريخ</label>

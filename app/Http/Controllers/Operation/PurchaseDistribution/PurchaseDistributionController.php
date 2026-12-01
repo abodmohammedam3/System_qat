@@ -708,19 +708,20 @@ class PurchaseDistributionController extends Controller
             $lineTotal = round($qtyBase * $unitCost, 6);
 
             InventoryMovementDetail::create([
-                'movement_id'         => $movement->movement_id,
-                'item_id'             => $md->item_id,
-                // النوع من صف التوزيع (يُختار في نافذة التوزيع)
-                'type_id'             => $d->type_id !== null ? (int) $d->type_id : $md->type_id,
+                'movement_id'          => $movement->movement_id,
+                'item_id'              => $md->item_id,
+                // مطابقة نوع الدفعة الأصلية حتى تُخصم الكمية من نفس مجموعة الدفعة في أرصدة المخزن
+                'type_id'              => $md->type_id,
                 // وحدة المخزون = وحدة الدفعة الأصلية
-                'unit_id'             => $md->unit_id,
-                'code'                => $md->code,
-                'warehouse_id'        => $md->warehouse_id,
-                'supplier_account_id' => $md->supplier_account_id,
-                'quantity'            => $qtyBase,
-                'unit_cost'           => $unitCost,
-                'sale_price'          => $d->sale_price,
-                'total'               => $lineTotal,
+                'unit_id'              => $md->unit_id,
+                'code'                 => $md->code,
+                'warehouse_id'         => $md->warehouse_id,
+                'supplier_account_id'  => $md->supplier_account_id,
+                'lot_source_detail_id' => $md->movement_detail_id,
+                'quantity'             => $qtyBase,
+                'unit_cost'            => $unitCost,
+                'sale_price'           => $d->sale_price,
+                'total'                => $lineTotal,
             ]);
 
             $movementTotal += $lineTotal;
