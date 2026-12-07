@@ -71,7 +71,7 @@ class DistributionReport implements Report
             ['key' => 'type_name',        'label' => 'النوع',          'type' => 'text'],
             ['key' => 'unit_name',        'label' => 'الوحدة',         'type' => 'text'],
             ['key' => 'unit_weight',      'label' => 'وزن الحبة (جم)', 'type' => 'number'],
-            ['key' => 'quantity',         'label' => 'الكمية المدخلة', 'type' => 'number', 'footer' => 'sum'],
+            ['key' => 'item_code',        'label' => 'الرمز',          'type' => 'text'],
             ['key' => 'quantity_base',    'label' => 'الكمية الأساسية', 'type' => 'number', 'footer' => 'sum'],
             ['key' => 'sale_price',       'label' => 'السعر',          'type' => 'money'],
             ['key' => 'total',            'label' => 'الإجمالي',       'type' => 'money', 'footer' => 'sum', 'color' => 'green'],
@@ -94,7 +94,6 @@ class DistributionReport implements Report
 
         $totalsRow = (clone $query)->toBase()
             ->cloneWithout(['columns'])
-            ->selectRaw('COALESCE(SUM(distribution_details.quantity), 0) as qty_sum')
             ->selectRaw('COALESCE(SUM(CASE WHEN distribution_details.quantity_base > 0 THEN distribution_details.quantity_base ELSE distribution_details.quantity END), 0) as base_sum')
             ->selectRaw('COALESCE(SUM(CASE WHEN distribution_details.total > 0 THEN distribution_details.total ELSE distribution_details.quantity * distribution_details.sale_price END), 0) as total_sum')
             ->first();
@@ -147,7 +146,7 @@ class DistributionReport implements Report
                 'type_name'        => $dd->type?->name ?? $dd->movementDetail?->type?->name ?? '—',
                 'unit_name'        => $dd->unit?->UnitName ?? $dd->movementDetail?->unit?->UnitName ?? '—',
                 'unit_weight'      => $dd->unit_weight !== null ? (float) $dd->unit_weight : 0,
-                'quantity'         => $qty,
+                'item_code'        => $dd->movementDetail?->code ?? '—',
                 'quantity_base'    => $qtyBase,
                 'sale_price'       => (float) $dd->sale_price,
                 'total'            => $rowTotal,
@@ -159,7 +158,6 @@ class DistributionReport implements Report
         return [
             'rows'   => $rows,
             'totals' => [
-                'quantity'      => round((float) ($totalsRow->qty_sum ?? 0), 3),
                 'quantity_base' => round((float) ($totalsRow->base_sum ?? 0), 3),
                 'total'         => round((float) ($totalsRow->total_sum ?? 0), 2),
             ],

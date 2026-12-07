@@ -84,29 +84,134 @@ class VouchersReport implements Report
         $page = max(1, (int) ($filters['page'] ?? 1));
         $type = (int) ($filters['voucher_type'] ?? 0); // 0 = الكل, 1 = قبض, 2 = صرف
 
-        $rows = [];
-        $total = 0.0;
-        $count = 0;
-        $lastPage = 1;
-
         $wants = fn (int $which): bool => $type === 0 || $type === $which;
 
-        // ── سندات القبض ──
+        // ── استعلاما الأساس: أعمدة عددية فقط (kind/id/date/amount) ──
+        // التسميات (أسماء الحسابات، رقم القيد...) تُحمَّل لصفوف الصفحة الحالية فقط.
+        // نفس فلاتر التاريخ على الجدولين (كلاهما يحمل العمودين voucherDate و localAmount).
+        $parts = [];
+
         if ($wants(1)) {
-            $receipts = ReceiptVoucher::query()
+            $parts[] = ReceiptVoucher::query()->toBase()
+                ->selectRaw('1 as kind')
+                ->selectRaw('receiptID as id')
+                ->selectRaw('voucherDate as sort_date')
+                ->selectRaw('localAmount as amount')
+                ->when(!empty($filters['date_from']), fn ($q) => $q->where('voucherDate', '>=', $filters['date_from']))
+                ->when(!empty($filters['date_to']), fn ($q) => $q->where('voucherDate', '<=', $filters['date_to']));
+        }
+
+        if ($wants(2)) {
+            $parts[] = PaymentVoucher::query()->toBase()
+                ->selectRaw('2 as kind')
+                ->selectRaw('paymentID as id')
+                ->selectRaw('voucherDate as sort_date')
+                ->selectRaw('localAmount as amount')
+                ->when(!empty($filters['date_from']), fn ($q) => $q->where('voucherDate', '>=', $filters['date_from']))
+                ->when(!empty($filters['date_to']), fn ($q) => $q->where('voucherDate', '<=', $filters['date_to']));
+        }
+
+        // حماية: نوع سند غير معروف (خارج 0/1/2) → لا استعلامات
+        if ($parts === []) {
+            return [
+                'rows'   => [],
+                'totals' => ['local_amount' => 0.0],
+                'meta'   => [
+                    'pagination' => [
+                        'current_page' => 1,
+                        'last_page'    => 1,
+                        'per_page'     => self::PER_PAGE,
+                        'total'        => 0,
+                    ],
+                ],
+            ];
+        }
+
+        // ── الإجماليات على كل السندات المطابقة (قبل قصّ الصفحة) ──
+        // استعلامان تجميعيان (COUNT + SUM) بدل تحميل كل الصفوف في الذاكرة
+        $total = 0.0;
+        $count = 0;
+
+        foreach ($parts as $part) {
+            $agg = (clone $part)
+                ->cloneWithout(['columns'])
+                ->selectRaw('COUNT(*) as c')
+                ->selectRaw('COALESCE(SUM(localAmount), 0) as s')
+                ->first();
+
+            $count += (int) ($agg->c ?? 0);
+            $total += (float) ($agg->s ?? 0);
+        }
+
+        $total = round($total, 2);
+
+        // B1: الطباعة/التصدير (all=true) تتجاوز الترقيم — كل الصفوف حتى حدّ export_max_rows
+        $perPage = !empty($filters['_all'])
+            ? max(1, min($count, (int) config('reports.export_max_rows', 50000)))
+            : self::PER_PAGE;
+
+        $lastPage = max(1, (int) ceil($count / $perPage));
+        $page = min($page, $lastPage);
+
+        // ── ترتيب زمني موحّد + pagination على مستوى SQL (UNION ALL + LIMIT) ──
+        // نفس منطق الترتيب السابق: التاريخ، ثم القبض قبل الصرف، ثم رقم السند
+        if (count($parts) === 2) {
+            $parts[0]->unionAll($parts[1]);
+        }
+
+        $pageRows = $parts[0]
+            ->orderBy('sort_date')
+            ->orderBy('kind')
+            ->orderBy('id')
+            ->limit($perPage)
+            ->offset(($page - 1) * $perPage)
+            ->get();
+
+        // ── تحميل التسميات لصفوف الصفحة فقط (≤ 50 صفاً) عبر نفس العلاقات السابقة ──
+        $receiptIds = [];
+        $paymentIds = [];
+
+        foreach ($pageRows as $row) {
+            if ((int) $row->kind === 1) {
+                $receiptIds[] = (int) $row->id;
+            } else {
+                $paymentIds[] = (int) $row->id;
+            }
+        }
+
+        $receiptsById = $receiptIds === [] ? collect()
+            : ReceiptVoucher::query()
                 ->with([
                     'debitAccount:accountID,accCode,accName',
                     'creditAccount:accountID,accCode,accName',
                     'currency:coinsID,coinsName',
                     'entry:entryID,entryNo',
                 ])
-                ->when(!empty($filters['date_from']), fn ($q) => $q->where('voucherDate', '>=', $filters['date_from']))
-                ->when(!empty($filters['date_to']), fn ($q) => $q->where('voucherDate', '<=', $filters['date_to']))
-                ->orderBy('voucherDate')
-                ->orderBy('receiptID')
-                ->get();
+                ->whereIn('receiptID', $receiptIds)
+                ->get()
+                ->keyBy('receiptID');
 
-            foreach ($receipts as $v) {
+        $paymentsById = $paymentIds === [] ? collect()
+            : PaymentVoucher::query()
+                ->with([
+                    'beneficiaryAccount:accountID,accCode,accName',
+                    'paymentAccount:accountID,accCode,accName',
+                    'entry:entryID,entryNo',
+                ])
+                ->whereIn('paymentID', $paymentIds)
+                ->get()
+                ->keyBy('paymentID');
+
+        // ── بناء الصفوف بنفس ترتيب الاستعلام الموحّد وبنفس أعمدة التقرير السابقة ──
+        $rows = [];
+
+        foreach ($pageRows as $row) {
+            if ((int) $row->kind === 1) {
+                $v = $receiptsById->get((int) $row->id);
+                if (!$v) {
+                    continue; // صف حُذف بين الاستعلامين
+                }
+
                 $rows[] = [
                     'id'             => 'R' . $v->receiptID,
                     'date'           => $v->voucherDate?->format('Y-m-d'),
@@ -116,27 +221,13 @@ class VouchersReport implements Report
                     'credit_account' => $this->accountLabel($v->creditAccount),
                     'entry_no'       => $v->entry ? (string) $v->entry->entryNo : '',
                     'local_amount'   => (float) $v->localAmount,
-                    '_sort_kind'     => 0,
-                    '_sort_id'       => (int) $v->receiptID,
                 ];
-            }
-        }
+            } else {
+                $v = $paymentsById->get((int) $row->id);
+                if (!$v) {
+                    continue; // صف حُذف بين الاستعلامين
+                }
 
-        // ── سندات الصرف ──
-        if ($wants(2)) {
-            $payments = PaymentVoucher::query()
-                ->with([
-                    'beneficiaryAccount:accountID,accCode,accName',
-                    'paymentAccount:accountID,accCode,accName',
-                    'entry:entryID,entryNo',
-                ])
-                ->when(!empty($filters['date_from']), fn ($q) => $q->where('voucherDate', '>=', $filters['date_from']))
-                ->when(!empty($filters['date_to']), fn ($q) => $q->where('voucherDate', '<=', $filters['date_to']))
-                ->orderBy('voucherDate')
-                ->orderBy('paymentID')
-                ->get();
-
-            foreach ($payments as $v) {
                 $rows[] = [
                     'id'             => 'P' . $v->paymentID,
                     'date'           => $v->voucherDate?->format('Y-m-d'),
@@ -146,40 +237,9 @@ class VouchersReport implements Report
                     'credit_account' => $this->accountLabel($v->paymentAccount),
                     'entry_no'       => $v->entry ? (string) $v->entry->entryNo : '',
                     'local_amount'   => (float) $v->localAmount,
-                    '_sort_kind'     => 1,
-                    '_sort_id'       => (int) $v->paymentID,
                 ];
             }
         }
-
-        // ── الإجماليات على كل السندات المطابقة (قبل قصّ الصفحة) ──
-        $total = 0.0;
-        foreach ($rows as $row) {
-            $total += (float) $row['local_amount'];
-        }
-        $total = round($total, 2);
-
-        // ── ترتيب زمني موحّد + pagination في الذاكرة (النوعان من جداول مختلفة) ──
-        usort($rows, fn ($a, $b) =>
-            [$a['date'], $a['_sort_kind'], $a['_sort_id']]
-            <=> [$b['date'], $b['_sort_kind'], $b['_sort_id']]
-        );
-
-        $count = count($rows);
-
-        // B1: الطباعة/التصدير (all=true) تتجاوز الترقيم — كل الصفوف حتى حدّ export_max_rows
-        $perPage = !empty($filters['_all'])
-            ? max(1, min($count, (int) config('reports.export_max_rows', 50000)))
-            : self::PER_PAGE;
-
-        $lastPage = max(1, (int) ceil($count / $perPage));
-        $page = min($page, $lastPage);
-        $rows = array_slice($rows, ($page - 1) * $perPage, $perPage);
-
-        $rows = array_map(function ($r) {
-            unset($r['_sort_kind'], $r['_sort_id']);
-            return $r;
-        }, $rows);
 
         return [
             'rows'   => $rows,

@@ -100,7 +100,8 @@ class ReportCenterController extends Controller
     {
         // المصادر ثابتة نسبياً (حسابات/أصناف/عملات) — تُخزَّن مؤقتاً
         // لتفادي تنفيذ 4 استعلامات في كل فتح للشاشة.
-        $sources = Cache::remember('reports.sources.v2', 3600, function () {
+        // v3: إزالة تكرار "الكل" من voucherTypes (الواجهة تضيفه كخيار افتراضي بقيمة فارغة)
+        $sources = Cache::remember('reports.sources.v3', 3600, function () {
 
             $accounts = CharAccount::query()
                 ->where('isPostable', 1)
@@ -137,8 +138,9 @@ class ReportCenterController extends Controller
                     'text' => $c->coinsName,
                 ])->values()->all(),
                 'docTypes'     => $docTypes->values()->all(),
+                // "الكل" لا يُدرج هنا — الواجهة تضيفه تلقائياً كخيار أول بقيمة فارغة
+                // (قيمة فارغة = بلا فلتر = كل السندات)
                 'voucherTypes' => [
-                    ['id' => 0, 'text' => 'الكل'],
                     ['id' => 1, 'text' => 'سندات القبض'],
                     ['id' => 2, 'text' => 'سندات الصرف'],
                 ],
