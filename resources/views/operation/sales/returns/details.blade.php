@@ -95,8 +95,6 @@
                     id="SalesReturnStatement"
                     name="SalesReturnStatement"
                     rows="2"
-                    readonly
-                    tabindex="-1"
                 ></textarea>
             </div>
 
@@ -108,8 +106,6 @@
                     id="SalesReturnReference"
                     name="SalesReturnReference"
                     placeholder="رقم مرجعي إن وجد"
-                    readonly
-                    tabindex="-1"
                 >
             </div>
 

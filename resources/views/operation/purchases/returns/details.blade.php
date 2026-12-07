@@ -102,7 +102,6 @@
                     id="PurchaseReturnStatement"
                     name="PurchaseReturnStatement"
                     rows="2"
-                    disabled
                 ></textarea>
             </div>
 
@@ -114,7 +113,6 @@
                     id="PurchaseReturnReference"
                     name="PurchaseReturnReference"
                     placeholder="رقم مرجعي إن وجد"
-                    disabled
                 >
             </div>
 

@@ -1133,6 +1133,9 @@ async function loadSalesReturn(id) {
         salesReturnSetValue('salesReturnPaymentAccountId', h.payment_account_id ?? '');
         salesReturnSetValue('salesReturnPaymentAccount', h.payment_account_name ?? '');
 
+        salesReturnSetValue('SalesReturnStatement', h.statement ?? '');
+        salesReturnSetValue('SalesReturnReference', h.reference ?? '');
+
         salesReturnPaymentMethodChanged();
 
         const tbody = document.getElementById('salesReturnDetails');

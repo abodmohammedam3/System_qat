@@ -1145,6 +1145,9 @@ async function loadPurchaseReturn(id) {
         purchaseReturnSetValue('purchaseReturnPaymentAccountId', h.payment_account_id ?? '');
         purchaseReturnSetValue('purchaseReturnPaymentAccount', h.payment_account_name ?? '');
 
+        purchaseReturnSetValue('PurchaseReturnStatement', h.statement ?? '');
+        purchaseReturnSetValue('PurchaseReturnReference', h.reference ?? '');
+
         purchaseReturnPaymentMethodChanged();
 
         const tbody = document.getElementById('purchaseReturnDetails');
