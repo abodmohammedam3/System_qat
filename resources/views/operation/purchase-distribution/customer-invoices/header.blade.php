@@ -6,7 +6,7 @@
         </div>
         <div>
             <h5 class="mb-0 fw-bold">إصدار فواتير العملاء</h5>
-            <div class="text-muted small">اختر عميلًا، راجع توزيعاته غير المفوترة، ثم أصدر الفاتورة</div>
+            <div class="text-muted small">اختر توزيعًا وعميلًا، راجع التفاصيل، ثم أصدر الفاتورة</div>
         </div>
     </div>
 </div>

@@ -570,6 +570,21 @@ class InventorySystemTest extends TestCase
 
     public function test_07_manual_issue_movement(): void
     {
+        // توريد سابق يغطي الكمية المصروفة — لا صرف بلا رصيد (إصلاح P0)
+        $this->postJson('/operation/movements', $this->makeMovementPayload([
+            'details' => [
+                [
+                    'item_id'      => $this->itemId,
+                    'type_id'      => $this->typeId,
+                    'unit_id'      => $this->unitId,
+                    'code'         => 'M-00',
+                    'warehouse_id' => $this->warehouseId,
+                    'quantity'     => 10,
+                    'unit_cost'    => 100,
+                ],
+            ],
+        ]))->assertStatus(201);
+
         $payload = $this->makeMovementPayload([
             'movement_type' => 'issue',
             'details'       => [
@@ -602,19 +617,20 @@ class InventorySystemTest extends TestCase
 
     public function test_08_source_type_protection(): void
     {
+        // إصلاح P0: الحركة اليدوية لا تُربط بمستند مصدر إطلاقاً —
+        // مستندات البيع/الشراء/المرتجعات تُنشئ حركاتها في خدماتها.
         $payload = $this->makeMovementPayload([
             'source_type' => 'purchase_invoice',
             'source_id'   => 9999,
         ]);
 
-        // المحاولة الأولى: نجاح
-        $first = $this->postJson('/operation/movements', $payload);
-        $first->assertStatus(201);
+        $response = $this->postJson('/operation/movements', $payload);
+        $response->assertStatus(422);
 
-        // المحاولة الثانية: رفض بسبب التكرار
-        $second = $this->postJson('/operation/movements', $payload);
-        $second->assertStatus(409);
-        $this->assertStringContainsString('مسبقًا', $second->json('message'));
+        $this->assertDatabaseMissing('inventory_movements', [
+            'source_type' => 'purchase_invoice',
+            'source_id'   => 9999,
+        ]);
     }
 
     // =========================================================

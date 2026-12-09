@@ -1,6 +1,6 @@
 /**
  * ═══════════════════════════════════════════════════════════
- * صفحة سند الصرف — متوافقة مع API v2
+ * صفحة سند الصرف
  * ═══════════════════════════════════════════════════════════
  */
 
@@ -21,11 +21,34 @@ function initPaymentVoucherPage() {
 
     const API = '/operation/accounting/paymentVouchers';
 
-    // ══════════════════════════════════════════════════════════
-    // HELPERS
-    // ══════════════════════════════════════════════════════════
+    function toast(message, type = 'info') {
+        if (typeof showSystemToast === 'function') {
+            showSystemToast(message, type);
+        } else {
+            console.log(`[${type}] ${message}`);
+        }
+    }
 
-    const $ = (id) => document.getElementById(id);
+    function toastInfo(message)    { toast(message, 'info'); }
+    function toastSuccess(message) { toast(message, 'success'); }
+    function toastWarning(message) { toast(message, 'warning'); }
+    function toastError(message)   { toast(message, 'danger'); }
+
+    if (typeof Modals !== 'undefined' && Modals.initAll) {
+        Modals.initAll();
+    }
+
+    const state = new StateManager('payment-voucher');
+
+    let saveInProgress = false;
+    let lastSaveTime = 0;
+    const MIN_SAVE_INTERVAL = 1500;
+
+    let beneficiaryBalanceInfo = null;
+    let currentBalanceInfo = null;
+    let originalPaymentAccountID = null;
+    let originalPaymentLocalAmount = 0;
+    let currentVoucherIsPosted = false;
 
     function unwrap(json) {
         if (!json || typeof json !== 'object') return {};
@@ -47,40 +70,10 @@ function initPaymentVoucherPage() {
         return [];
     }
 
-    function esc(value) {
-        return String(value ?? '')
-            .replace(/&/g, '&amp;')
-            .replace(/</g, '&lt;')
-            .replace(/>/g, '&gt;')
-            .replace(/"/g, '&quot;')
-            .replace(/'/g, '&#39;');
-    }
-
-    function toast(message, type = 'info') {
-        if (typeof showSystemToast === 'function') {
-            showSystemToast(message, type);
-        } else {
-            console.log(`[${type}] ${message}`);
-        }
-    }
-
-    const toastInfo    = (m) => toast(m, 'info');
-    const toastSuccess = (m) => toast(m, 'success');
-    const toastWarning = (m) => toast(m, 'warning');
-    const toastError   = (m) => toast(m, 'danger');
-
-    /**
-     * ★ يستخرج أفضل رسالة خطأ من رد الـ API.
-     * الأولوية:
-     *   1) أول خطأ حقل في data.errors
-     *   2) data.message
-     *   3) رسالة عامة
-     */
-    function handleApiError(data, fallback = 'تعذر إتمام العملية. يرجى المحاولة لاحقاً.') {
+    function handleApiError(data, fallback = 'حدث خطأ غير متوقع.') {
         if (!data || typeof data !== 'object') return fallback;
 
         const errors = data.errors || {};
-
         for (const field in errors) {
             const val = errors[field];
             const msg = Array.isArray(val) ? val[0] : val;
@@ -96,39 +89,43 @@ function initPaymentVoucherPage() {
         return fallback;
     }
 
-    if (typeof Modals !== 'undefined' && Modals.initAll) {
-        Modals.initAll();
+    async function parseJsonSafely(response) {
+        const text = await response.text();
+        if (!text) return {};
+        try {
+            return JSON.parse(text);
+        } catch (err) {
+            return {
+                success: false,
+                message: response.ok
+                    ? 'استجابة غير متوقعة من الخادم.'
+                    : `حدث خطأ من الخادم (${response.status}).`,
+            };
+        }
     }
 
-    // ══════════════════════════════════════════════════════════
-    // STATE
-    // ══════════════════════════════════════════════════════════
+    function clearPaymentAccountSelection() {
+        const paymentID = document.getElementById('PaymentAccountID');
+        const paymentName = document.getElementById('PaymentAccountName');
 
-    const state = new StateManager('payment-voucher');
+        if (paymentID) {
+            paymentID.value = '';
+            delete paymentID.dataset.currencyLocked;
+        }
+        if (paymentName) {
+            paymentName.value = '';
+        }
 
-    let saveInProgress = false;
-    let lastSaveTime = 0;
-    const MIN_SAVE_INTERVAL = 1500;
+        currentBalanceInfo = null;
+        originalPaymentLocalAmount = 0;
+    }
 
-    let beneficiaryBalanceInfo = null;
-    let currentBalanceInfo = null;
-    let originalPaymentAccountID = null;
-    let originalPaymentLocalAmount = 0;
-    let currentVoucherIsPosted = false;
-    let originalVoucherData = null;
-
-    let searchPagination = {
-        cursor: null,
-        hasMore: false,
-        loading: false,
-    };
-
-    // ══════════════════════════════════════════════════════════
+    // ═══════════════════════════════════════════════════════════
     // LOCK EXCHANGE RATE
-    // ══════════════════════════════════════════════════════════
+    // ═══════════════════════════════════════════════════════════
 
     function lockExchangeRate() {
-        const exchangeEl = $('ExchangeRate');
+        const exchangeEl = document.getElementById('ExchangeRate');
         if (!exchangeEl) return;
 
         exchangeEl.readOnly = true;
@@ -138,6 +135,10 @@ function initPaymentVoucherPage() {
     }
 
     lockExchangeRate();
+
+    // ═══════════════════════════════════════════════════════════
+    // STATE
+    // ═══════════════════════════════════════════════════════════
 
     state.setFields([
         'PaymentVoucherNumber',
@@ -166,22 +167,23 @@ function initPaymentVoucherPage() {
         updateDisplay();
         lockExchangeRate();
 
-        const hasData = !!$('PaymentVoucherNumber')?.dataset?.id;
+        const hasData = !!document.getElementById('PaymentVoucherNumber')?.dataset.id;
         updateActionButtons(mode, currentVoucherIsPosted, hasData);
+
         updateSummary();
     });
 
-    // ══════════════════════════════════════════════════════════
+    // ═══════════════════════════════════════════════════════════
     // ACTION BUTTONS
-    // ══════════════════════════════════════════════════════════
+    // ═══════════════════════════════════════════════════════════
 
     function updateActionButtons(mode, isPosted, hasData) {
 
         const isView = (mode === 'view');
 
-        const saveBtn    = $('btnSavePaymentVoucher');
-        const saveNewBtn = $('btnSaveAndNewPaymentVoucher');
-        const cancelBtn  = $('btnCancelPaymentVoucher');
+        const saveBtn    = document.getElementById('btnSavePaymentVoucher');
+        const saveNewBtn = document.getElementById('btnSaveAndNewPaymentVoucher');
+        const cancelBtn  = document.getElementById('btnCancelPaymentVoucher');
 
         if (isView) {
             if (saveBtn)    saveBtn.disabled = true;
@@ -193,109 +195,105 @@ function initPaymentVoucherPage() {
             if (cancelBtn)  cancelBtn.classList.remove('d-none');
         }
 
-        const newBtn = $('btnNewPaymentVoucher');
+        const newBtn = document.getElementById('btnNewPaymentVoucher');
         if (newBtn) newBtn.disabled = !isView;
 
-        const searchBtn = $('btnSearchPaymentVoucher');
+        const searchBtn = document.getElementById('btnSearchPaymentVoucher');
         if (searchBtn) searchBtn.disabled = !isView || hasData;
 
-        const editBtn = $('btnEditPaymentVoucher');
+        const editBtn = document.getElementById('btnEditPaymentVoucher');
         if (editBtn) {
             editBtn.disabled = !hasData || isPosted || !isView;
             editBtn.classList.toggle('d-none', isPosted);
         }
 
-        const postBtn = $('btnPostPaymentVoucher');
+        const postBtn = document.getElementById('btnPostPaymentVoucher');
         if (postBtn) {
             const show = hasData && !isPosted;
             postBtn.classList.toggle('d-none', !show);
             postBtn.disabled = !hasData || isPosted || !isView;
         }
 
-        const unpostBtn = $('btnUnpostPaymentVoucher');
+        const unpostBtn = document.getElementById('btnUnpostPaymentVoucher');
         if (unpostBtn) {
             const show = hasData && isPosted;
             unpostBtn.classList.toggle('d-none', !show);
             unpostBtn.disabled = !hasData || !isPosted || !isView;
         }
 
-        const printBtn = $('btnPrintPaymentVoucher');
+        const printBtn = document.getElementById('btnPrintPaymentVoucher');
         if (printBtn) printBtn.disabled = !hasData;
     }
 
-    // ══════════════════════════════════════════════════════════
-    // CURRENCIES
-    // ══════════════════════════════════════════════════════════
+    // ═══════════════════════════════════════════════════════════
+    // تحميل العملات ورقم السند
+    // ═══════════════════════════════════════════════════════════
 
     async function loadCurrencies() {
         try {
-            const response = await fetch(`${API}/currencies`, {
-                headers: { 'Accept': 'application/json' },
-            });
+            const response = await fetch(
+                `${API}/currencies`,
+                { headers: { 'Accept': 'application/json' } }
+            );
+            const data = await parseJsonSafely(response);
 
-            const data = await response.json();
-
-            if (!data.success) return;
+            if (!response.ok || !data.success) return;
 
             const payload = unwrap(data);
-            const list = pickArray(payload, 'currencies', 'rows');
+            const rows = pickArray(payload, 'currencies', 'rows');
 
-            const select = $('CoinsID');
+            const select = document.getElementById('CoinsID');
             if (!select) return;
 
             select.innerHTML = '<option value="">اختر العملة</option>';
 
-            list.forEach(c => {
+            rows.forEach(c => {
                 const option = document.createElement('option');
                 option.value = c.id;
                 option.textContent = `${c.code} - ${c.name}`;
-                option.dataset.rate = c.exchangeRate;
+                option.dataset.rate = c.exchangeRate ?? 1;
                 select.appendChild(option);
             });
         } catch (error) {
-            console.error('❌ فشل تحميل العملات:', error);
-            toastError('تعذر تحميل قائمة العملات. يرجى تحديث الصفحة.');
+            console.error('❌ خطأ في تحميل العملات:', error);
         }
     }
 
     async function loadNextVoucherNumber() {
         try {
-            const response = await fetch(`${API}/next-number`, {
-                headers: { 'Accept': 'application/json' },
-            });
-            const data = await response.json();
-
-            if (!data.success) return null;
+            const response = await fetch(
+                `${API}/next-number`,
+                { headers: { 'Accept': 'application/json' } }
+            );
+            const data = await parseJsonSafely(response);
 
             const payload = unwrap(data);
-            const number = payload.nextNumber || payload.voucherNumber;
+            const nextNumber = payload.nextNumber || payload.voucherNumber || data.nextNumber;
 
-            if (number) {
-                const numberEl = $('PaymentVoucherNumber');
-                if (numberEl) numberEl.value = number;
+            if (response.ok && data.success && nextNumber) {
+                const numberEl = document.getElementById('PaymentVoucherNumber');
+                if (numberEl) numberEl.value = nextNumber;
+
                 updateDisplay();
-                return number;
+                return nextNumber;
             }
         } catch (error) {
-            console.error('❌ فشل جلب رقم السند:', error);
-            toastWarning('تعذر جلب رقم السند التالي. سيتم توليده عند الحفظ.');
+            console.error('❌ خطأ في جلب رقم السند:', error);
         }
         return null;
     }
 
-    $('CoinsID')?.addEventListener('change', function () {
+    document.getElementById('CoinsID')?.addEventListener('change', function () {
         const selectedOption = this.options[this.selectedIndex];
         const rate = parseFloat(selectedOption?.dataset?.rate) || 1;
 
-        const exchangeRateEl = $('ExchangeRate');
+        const exchangeRateEl = document.getElementById('ExchangeRate');
         if (exchangeRateEl) exchangeRateEl.value = rate;
 
-        const paymentAccountID = $('PaymentAccountID');
-        const paymentAccountName = $('PaymentAccountName');
+        const paymentAccountID = document.getElementById('PaymentAccountID');
 
         if (this.value && paymentAccountID && paymentAccountID.value) {
-            paymentAccountID.value = '';
-            if (paymentAccountName) paymentAccountName.value = '';
+            clearPaymentAccountSelection();
         }
 
         if (
@@ -304,6 +302,7 @@ function initPaymentVoucherPage() {
         ) {
             this.disabled = false;
             this.classList.remove('bg-body-secondary');
+            delete this.dataset.locked;
         }
 
         updateSummary();
@@ -311,25 +310,25 @@ function initPaymentVoucherPage() {
 
     loadCurrencies();
 
-    // ══════════════════════════════════════════════════════════
-    // BENEFICIARY PICKER
-    // ══════════════════════════════════════════════════════════
+    // ═══════════════════════════════════════════════════════════
+    // حساب المستفيد
+    // ═══════════════════════════════════════════════════════════
 
-    $('BeneficiaryAccountName')?.addEventListener('click', function (e) {
+    document.getElementById('BeneficiaryAccountName')?.addEventListener('click', function (e) {
         e.preventDefault();
 
         if (state.mode === 'view' || saveInProgress) return;
 
         if (typeof window.AccountPicker === 'undefined') {
-            toastError('مكوّن اختيار الحسابات غير محمّل. يرجى تحديث الصفحة.');
+            toastError('مودال اختيار الحسابات غير محمّل');
             return;
         }
 
         window.AccountPicker.open(
             'supplier',
             function (account) {
-                $('BeneficiaryAccountID').value = account.id;
-                $('BeneficiaryAccountName').value =
+                document.getElementById('BeneficiaryAccountID').value = account.id;
+                document.getElementById('BeneficiaryAccountName').value =
                     account.code + ' - ' + account.name;
 
                 beneficiaryBalanceInfo = {
@@ -337,7 +336,7 @@ function initPaymentVoucherPage() {
                     name: account.name,
                     balance: parseFloat(account.balance) || 0,
                     nature: (account.nature !== null && account.nature !== undefined)
-                        ? parseInt(account.nature)
+                        ? parseInt(account.nature, 10)
                         : 0,
                 };
 
@@ -347,31 +346,31 @@ function initPaymentVoucherPage() {
         );
     });
 
-    // ══════════════════════════════════════════════════════════
-    // PAYMENT PICKER
-    // ══════════════════════════════════════════════════════════
+    // ═══════════════════════════════════════════════════════════
+    // حساب الصرف — الصندوق / البنك
+    // ═══════════════════════════════════════════════════════════
 
-    $('PaymentAccountName')?.addEventListener('click', function (e) {
+    document.getElementById('PaymentAccountName')?.addEventListener('click', function (e) {
         e.preventDefault();
 
         if (state.mode === 'view' || saveInProgress) return;
 
         if (typeof window.AccountPicker === 'undefined') {
-            toastError('مكوّن اختيار الحسابات غير محمّل. يرجى تحديث الصفحة.');
+            toastError('مودال اختيار الحسابات غير محمّل');
             return;
         }
 
-        const paymentMethod = $('PaymentMethod').value;
-        const methodInt = parseInt(paymentMethod) || 2;
+        const paymentMethod = document.getElementById('PaymentMethod').value;
+        const methodInt = parseInt(paymentMethod, 10) || 2;
         const type = methodInt === 3 ? 'bank' : 'cash';
 
-        const currentCoinsID = $('CoinsID').value || null;
+        const currentCoinsID = document.getElementById('CoinsID').value || null;
 
         window.AccountPicker.open(
             type,
             function (account) {
-                $('PaymentAccountID').value = account.id;
-                $('PaymentAccountName').value =
+                document.getElementById('PaymentAccountID').value = account.id;
+                document.getElementById('PaymentAccountName').value =
                     account.code + ' - ' + account.name;
 
                 currentBalanceInfo = {
@@ -380,10 +379,10 @@ function initPaymentVoucherPage() {
                     balance: parseFloat(account.balance) || 0,
                 };
 
-                const paymentAccountID = $('PaymentAccountID');
+                const paymentAccountID = document.getElementById('PaymentAccountID');
 
                 if (account.currency_id) {
-                    const coinsSelect = $('CoinsID');
+                    const coinsSelect = document.getElementById('CoinsID');
 
                     const exists = Array.from(coinsSelect.options).some(
                         o => String(o.value) === String(account.currency_id)
@@ -402,7 +401,7 @@ function initPaymentVoucherPage() {
                     coinsSelect.classList.add('bg-body-secondary');
                     coinsSelect.dataset.locked = '1';
 
-                    const exchangeEl = $('ExchangeRate');
+                    const exchangeEl = document.getElementById('ExchangeRate');
                     if (exchangeEl) exchangeEl.value = account.exchange_rate || 1;
 
                     lockExchangeRate();
@@ -414,21 +413,25 @@ function initPaymentVoucherPage() {
                     updateSummary();
 
                     toastInfo('تم قفل العملة على: ' + (account.currency_code || ''));
+                } else if (paymentAccountID) {
+                    delete paymentAccountID.dataset.currencyLocked;
                 }
             },
             { coinsID: currentCoinsID, allowedTypes: [type] }
         );
     });
 
-    // ══════════════════════════════════════════════════════════
-    // PAYMENT METHOD CHANGE
-    // ══════════════════════════════════════════════════════════
+    // ═══════════════════════════════════════════════════════════
+    // طريقة الصرف — change
+    // ═══════════════════════════════════════════════════════════
 
-    $('PaymentMethod')?.addEventListener('change', function () {
-        const methodInt = parseInt(this.value) || 0;
+    document.getElementById('PaymentMethod')?.addEventListener('change', function () {
+        const methodInt = parseInt(this.value, 10) || 0;
 
-        const paymentContainer = $('paymentAccountContainer');
-        const paymentLabel = $('paymentAccountLabel');
+        const paymentContainer = document.getElementById('paymentAccountContainer');
+        const paymentLabel = document.getElementById('paymentAccountLabel');
+
+        clearPaymentAccountSelection();
 
         if (!paymentContainer) return;
 
@@ -441,43 +444,36 @@ function initPaymentVoucherPage() {
             }
         } else {
             paymentContainer.classList.add('d-none');
-
-            const paymentID = $('PaymentAccountID');
-            const paymentName = $('PaymentAccountName');
-
-            if (paymentID) {
-                paymentID.value = '';
-                delete paymentID.dataset.currencyLocked;
-            }
-            if (paymentName) paymentName.value = '';
-
-            currentBalanceInfo = null;
         }
 
-        const coinsSelect = $('CoinsID');
-        const paymentID = $('PaymentAccountID');
-
+        const coinsSelect = document.getElementById('CoinsID');
         if (coinsSelect && state.mode !== 'view') {
-            if (!paymentID?.value) {
-                coinsSelect.disabled = false;
-                coinsSelect.classList.remove('bg-body-secondary');
-                delete coinsSelect.dataset.locked;
-            }
+            coinsSelect.disabled = false;
+            coinsSelect.classList.remove('bg-body-secondary');
+            delete coinsSelect.dataset.locked;
         }
     });
 
-    // ══════════════════════════════════════════════════════════
-    // FORM DISABLE
-    // ══════════════════════════════════════════════════════════
+    // ═══════════════════════════════════════════════════════════
+    // تعطيل النموذج
+    // ═══════════════════════════════════════════════════════════
 
     function toggleFormDisabled(disabled) {
-        ['Amount', 'CoinsID', 'PaymentMethod', 'Notes'].forEach(id => {
-            const el = $(id);
+        const paymentID = document.getElementById('PaymentAccountID');
+        const coinsSelect = document.getElementById('CoinsID');
+
+        ['Amount', 'PaymentMethod', 'Notes'].forEach(id => {
+            const el = document.getElementById(id);
             if (el) el.disabled = disabled;
         });
 
+        if (coinsSelect) {
+            const isCurrencyLocked = Boolean(paymentID?.dataset?.currencyLocked);
+            coinsSelect.disabled = disabled || isCurrencyLocked;
+        }
+
         ['BeneficiaryAccountName', 'PaymentAccountName'].forEach(id => {
-            const el = $(id);
+            const el = document.getElementById(id);
             if (!el) return;
 
             el.classList.toggle('bg-body-secondary', disabled);
@@ -487,60 +483,58 @@ function initPaymentVoucherPage() {
         lockExchangeRate();
     }
 
-    // ══════════════════════════════════════════════════════════
+    // ═══════════════════════════════════════════════════════════
     // SUMMARY
-    // ══════════════════════════════════════════════════════════
+    // ═══════════════════════════════════════════════════════════
 
     window.updateSummary = function () {
 
-        const amount = parseFloat($('Amount')?.value) || 0;
-        const rate = parseFloat($('ExchangeRate')?.value) || 1;
+        const amount = parseFloat(document.getElementById('Amount')?.value) || 0;
+        const rate = parseFloat(document.getElementById('ExchangeRate')?.value) || 1;
         const paid = amount * rate;
 
-        const coinsSelect = $('CoinsID');
+        /* ═══ التفقيط ═══ */
+        const coinsSelect = document.getElementById('CoinsID');
         const selectedOption = coinsSelect?.options[coinsSelect.selectedIndex];
         const currencyName =
             selectedOption?.textContent?.split(' - ')[1]?.trim() || '';
 
-        const amountWordsEl = $('AmountWords');
+        const amountWordsEl = document.getElementById('AmountWords');
         if (amountWordsEl) {
             if (amount <= 0 || isNaN(amount)) {
                 amountWordsEl.value = '';
             } else if (typeof Utils !== 'undefined' && Utils.numberToWords) {
-                try {
-                    amountWordsEl.value = Utils.numberToWords(amount, currencyName);
-                } catch (_) {
-                    amountWordsEl.value = '';
-                }
+                amountWordsEl.value = Utils.numberToWords(amount, currencyName);
             }
         }
 
+        /* ═══ الرصيد ═══ */
         const prevBalance = beneficiaryBalanceInfo?.balance || 0;
-        const nature = parseInt(beneficiaryBalanceInfo?.nature ?? 0);
+        const nature = parseInt(beneficiaryBalanceInfo?.nature ?? 0, 10);
 
         const remain = nature === 1
             ? prevBalance - paid
             : prevBalance + paid;
 
-        const summaryPrevious = $('SummaryPrevious');
-        const summaryPaid     = $('SummaryPaid');
-        const summaryRemain   = $('SummaryRemain');
+        const summaryPrevious = document.getElementById('SummaryPrevious');
+        const summaryPaid     = document.getElementById('SummaryPaid');
+        const summaryRemain   = document.getElementById('SummaryRemain');
 
         if (summaryPrevious) summaryPrevious.textContent = prevBalance.toFixed(2);
         if (summaryPaid)     summaryPaid.textContent     = paid.toFixed(2);
         if (summaryRemain)   summaryRemain.textContent   = remain.toFixed(2);
     };
 
-    // ══════════════════════════════════════════════════════════
-    // DISPLAY
-    // ══════════════════════════════════════════════════════════
+    // ═══════════════════════════════════════════════════════════
+    // DISPLAY & STATUS / AUDIT INFO
+    // ═══════════════════════════════════════════════════════════
 
     function updateDisplay() {
-        const num  = $('PaymentVoucherNumber')?.value || '';
-        const date = $('PaymentVoucherDate')?.value   || '';
+        const num  = document.getElementById('PaymentVoucherNumber')?.value || '';
+        const date = document.getElementById('PaymentVoucherDate')?.value   || '';
 
-        const displayNum  = $('PaymentVoucherNumberDisplay');
-        const displayDate = $('PaymentVoucherDateDisplay');
+        const displayNum  = document.getElementById('PaymentVoucherNumberDisplay');
+        const displayDate = document.getElementById('PaymentVoucherDateDisplay');
 
         if (displayNum) {
             displayNum.textContent = num ? 'رقم السند: ' + num : 'رقم السند: --';
@@ -548,25 +542,78 @@ function initPaymentVoucherPage() {
 
         if (displayDate) {
             displayDate.innerHTML = date
-                ? '<i class="bi bi-calendar3 me-1"></i> ' + esc(date)
+                ? '<i class="bi bi-calendar3 me-1"></i> ' + date
                 : '<i class="bi bi-calendar3 me-1"></i> --';
         }
     }
 
-    // ══════════════════════════════════════════════════════════
-    // CAPTURE / COMPARE
-    // ══════════════════════════════════════════════════════════
+    function updateVoucherMetaDisplay(voucher = null) {
+        const badgeEl = document.getElementById('VoucherStatusBadge');
+        const auditBox = document.getElementById('VoucherAuditInfo');
+        const createdByEl = document.getElementById('VoucherCreatedBy');
+        const postedByWrapper = document.getElementById('VoucherPostedByWrapper');
+        const postedByEl = document.getElementById('VoucherPostedBy');
+
+        const voucherId = voucher ? (voucher.paymentID || voucher.id) : null;
+        const isPosted = voucher ? Boolean(voucher.isPosted) : Boolean(currentVoucherIsPosted);
+
+        if (badgeEl) {
+            if (!voucherId) {
+                badgeEl.textContent = 'مسودة';
+                badgeEl.className = 'badge bg-secondary';
+            } else if (isPosted) {
+                badgeEl.textContent = 'مرحّل';
+                badgeEl.className = 'badge bg-success';
+            } else {
+                badgeEl.textContent = 'مسودة';
+                badgeEl.className = 'badge bg-warning text-dark';
+            }
+        }
+
+        if (auditBox) {
+            if (!voucherId) {
+                auditBox.classList.add('d-none');
+                if (createdByEl) createdByEl.textContent = '—';
+                if (postedByEl) postedByEl.textContent = '—';
+                if (postedByWrapper) postedByWrapper.classList.add('d-none');
+                return;
+            }
+
+            auditBox.classList.remove('d-none');
+
+            if (createdByEl) {
+                createdByEl.textContent = voucher.createdByName
+                    || (voucher.createdBy ? `#${voucher.createdBy}` : '—');
+            }
+
+            if (postedByWrapper && postedByEl) {
+                if (isPosted && (voucher.postedByName || voucher.postedBy)) {
+                    postedByEl.textContent = voucher.postedByName || `#${voucher.postedBy}`;
+                    postedByWrapper.classList.remove('d-none');
+                } else {
+                    postedByEl.textContent = '—';
+                    postedByWrapper.classList.add('d-none');
+                }
+            }
+        }
+    }
+
+    // ═══════════════════════════════════════════════════════════
+    // ORIGINAL DATA
+    // ═══════════════════════════════════════════════════════════
+
+    let originalVoucherData = null;
 
     function captureVoucherData() {
         return {
-            beneficiaryAccountID: $('BeneficiaryAccountID').value.trim(),
-            paymentAccountID:     $('PaymentAccountID').value.trim(),
-            coinsID:              $('CoinsID').value.trim(),
-            amount:               parseFloat($('Amount').value) || 0,
-            exchangeRate:         parseFloat($('ExchangeRate').value) || 1,
-            paymentMethod:        $('PaymentMethod').value || '',
-            notes:                $('Notes').value.trim(),
-            voucherDate:          $('PaymentVoucherDate').value || '',
+            beneficiaryAccountID: document.getElementById('BeneficiaryAccountID').value.trim(),
+            paymentAccountID:     document.getElementById('PaymentAccountID').value.trim(),
+            coinsID:              document.getElementById('CoinsID').value.trim(),
+            amount:               parseFloat(document.getElementById('Amount').value) || 0,
+            exchangeRate:         parseFloat(document.getElementById('ExchangeRate').value) || 1,
+            paymentMethod:        document.getElementById('PaymentMethod').value || '',
+            notes:                document.getElementById('Notes').value.trim(),
+            voucherDate:          document.getElementById('PaymentVoucherDate').value || '',
         };
     }
 
@@ -580,16 +627,16 @@ function initPaymentVoucherPage() {
     function hasAnyInput() {
         return ['BeneficiaryAccountID', 'PaymentAccountID', 'Amount', 'Notes']
             .some(id => {
-                const el = $(id);
+                const el = document.getElementById(id);
                 if (!el) return false;
                 const val = (el.value ?? '').toString().trim();
                 return val !== '';
             });
     }
 
-    // ══════════════════════════════════════════════════════════
+    // ═══════════════════════════════════════════════════════════
     // CLEAR
-    // ══════════════════════════════════════════════════════════
+    // ═══════════════════════════════════════════════════════════
 
     function clearForm() {
         [
@@ -605,7 +652,7 @@ function initPaymentVoucherPage() {
             'PaymentMethod',
             'Notes',
         ].forEach(id => {
-            const el = $(id);
+            const el = document.getElementById(id);
             if (!el) return;
 
             if (el.tagName === 'SELECT') {
@@ -615,29 +662,29 @@ function initPaymentVoucherPage() {
             }
         });
 
-        $('paymentAccountContainer')?.classList.add('d-none');
+        document.getElementById('paymentAccountContainer')?.classList.add('d-none');
 
-        const amountWords = $('AmountWords');
+        const amountWords = document.getElementById('AmountWords');
         if (amountWords) amountWords.value = '';
 
         ['SummaryPrevious', 'SummaryPaid', 'SummaryRemain'].forEach(id => {
-            const el = $(id);
+            const el = document.getElementById(id);
             if (el) el.textContent = '0.00';
         });
 
-        const coinsSelect = $('CoinsID');
+        const coinsSelect = document.getElementById('CoinsID');
         if (coinsSelect) {
             coinsSelect.disabled = false;
             coinsSelect.classList.remove('bg-body-secondary');
             delete coinsSelect.dataset.locked;
         }
 
-        const paymentAccountID = $('PaymentAccountID');
+        const paymentAccountID = document.getElementById('PaymentAccountID');
         if (paymentAccountID) delete paymentAccountID.dataset.currencyLocked;
 
         lockExchangeRate();
 
-        const numEl = $('PaymentVoucherNumber');
+        const numEl = document.getElementById('PaymentVoucherNumber');
         if (numEl) numEl.dataset.id = '';
 
         beneficiaryBalanceInfo = null;
@@ -648,12 +695,14 @@ function initPaymentVoucherPage() {
         currentVoucherIsPosted = false;
 
         state.setMode('view');
+        updateActionButtons('view', false, false);
         updateDisplay();
+        updateVoucherMetaDisplay(null);
     }
 
-    // ══════════════════════════════════════════════════════════
+    // ═══════════════════════════════════════════════════════════
     // NEW
-    // ══════════════════════════════════════════════════════════
+    // ═══════════════════════════════════════════════════════════
 
     window.resetVoucher = async function () {
         if (saveInProgress) return;
@@ -678,7 +727,7 @@ function initPaymentVoucherPage() {
 
         clearForm();
 
-        $('PaymentVoucherDate').value =
+        document.getElementById('PaymentVoucherDate').value =
             new Date().toISOString().slice(0, 10);
 
         await loadNextVoucherNumber();
@@ -688,26 +737,27 @@ function initPaymentVoucherPage() {
         state.setMode('add');
         updateActionButtons('add', false, false);
         updateDisplay();
+        updateVoucherMetaDisplay(null);
         lockExchangeRate();
 
         toastInfo('يمكنك الآن إدخال بيانات سند الصرف');
 
-        setTimeout(() => $('PaymentMethod')?.focus(), 300);
+        setTimeout(() => document.getElementById('PaymentMethod')?.focus(), 300);
     };
 
-    // ══════════════════════════════════════════════════════════
+    // ═══════════════════════════════════════════════════════════
     // VALIDATE
-    // ══════════════════════════════════════════════════════════
+    // ═══════════════════════════════════════════════════════════
 
     function validateForm() {
         const errors = [];
 
-        const beneficiaryAccountID = $('BeneficiaryAccountID').value.trim();
-        const paymentAccountID     = $('PaymentAccountID').value.trim();
-        const amount               = parseFloat($('Amount').value) || 0;
-        const coinsID              = $('CoinsID').value.trim();
-        const exchangeRate         = parseFloat($('ExchangeRate').value) || 0;
-        const paymentMethod        = $('PaymentMethod').value;
+        const beneficiaryAccountID = document.getElementById('BeneficiaryAccountID').value.trim();
+        const paymentAccountID     = document.getElementById('PaymentAccountID').value.trim();
+        const amount               = parseFloat(document.getElementById('Amount').value) || 0;
+        const coinsID              = document.getElementById('CoinsID').value.trim();
+        const exchangeRate         = parseFloat(document.getElementById('ExchangeRate').value) || 0;
+        const paymentMethod        = document.getElementById('PaymentMethod').value;
 
         if (!beneficiaryAccountID) errors.push('يرجى اختيار حساب المستفيد.');
         if (!paymentMethod)        errors.push('يرجى اختيار طريقة الصرف.');
@@ -718,13 +768,13 @@ function initPaymentVoucherPage() {
         }
 
         if (amount <= 0 || isNaN(amount)) {
-            errors.push('يرجى إدخال مبلغ صحيح أكبر من صفر.');
+            errors.push('المبلغ يجب أن يكون أكبر من صفر.');
         }
 
         if (!coinsID) errors.push('يرجى اختيار العملة.');
 
         if (exchangeRate <= 0 || isNaN(exchangeRate)) {
-            errors.push('سعر الصرف غير صالح. يرجى التحقق من العملة.');
+            errors.push('سعر الصرف يجب أن يكون أكبر من صفر.');
         }
 
         if (currentBalanceInfo) {
@@ -741,9 +791,7 @@ function initPaymentVoucherPage() {
 
             if (localAmount > available) {
                 errors.push(
-                    'رصيد ' + currentBalanceInfo.name + ' غير كافٍ. ' +
-                    'المتاح: ' + available.toFixed(2) +
-                    ' | المطلوب: ' + localAmount.toFixed(2)
+                    `رصيد ${currentBalanceInfo.name} غير كافٍ. المتاح: ${available.toFixed(2)} | المطلوب: ${localAmount.toFixed(2)}`
                 );
             }
         }
@@ -751,11 +799,11 @@ function initPaymentVoucherPage() {
         return errors.length > 0 ? errors : null;
     }
 
-    // ══════════════════════════════════════════════════════════
+    // ═══════════════════════════════════════════════════════════
     // SAVE
-    // ══════════════════════════════════════════════════════════
+    // ═══════════════════════════════════════════════════════════
 
-    window.saveVoucher = async function (opts = {}) {
+    window.saveVoucher = async function () {
         if (saveInProgress) return false;
 
         const now = Date.now();
@@ -764,7 +812,7 @@ function initPaymentVoucherPage() {
         const isEdit = state.mode === 'edit';
 
         if (isEdit && !hasChanges()) {
-            toastWarning('لم تُجرِ أي تعديل على السند.');
+            toastError('لم تُجرِ أي تعديل على السند.');
             return false;
         }
 
@@ -777,7 +825,7 @@ function initPaymentVoucherPage() {
         saveInProgress = true;
         lastSaveTime = now;
 
-        const saveBtn = $('btnSavePaymentVoucher');
+        const saveBtn = document.getElementById('btnSavePaymentVoucher');
         const originalSaveText = saveBtn ? saveBtn.innerHTML : '';
 
         if (saveBtn) {
@@ -785,22 +833,18 @@ function initPaymentVoucherPage() {
                 '<span class="spinner-border spinner-border-sm me-2"></span> جاري الحفظ...';
         }
 
-        const id = $('PaymentVoucherNumber').dataset.id;
+        const id = document.getElementById('PaymentVoucherNumber').dataset.id;
 
-        /*
-         * ★ لا نُرسل voucherNumber:
-         *   - الخدمة (PaymentVoucherService) تُولّده تلقائياً
-         *   - يمنع فشل الـ unique validation عند الحفظ المتكرر
-         */
         const payload = {
-            beneficiaryAccountID: $('BeneficiaryAccountID').value.trim(),
-            paymentAccountID:     $('PaymentAccountID').value.trim(),
-            coinsID:              $('CoinsID').value.trim(),
-            amount:               parseFloat($('Amount').value) || 0,
-            exchangeRate:         parseFloat($('ExchangeRate').value) || 1,
-            paymentMethod:        parseInt($('PaymentMethod').value) || null,
-            notes:                $('Notes').value.trim() || null,
-            voucherDate:          $('PaymentVoucherDate').value || null,
+            voucherNumber:      document.getElementById('PaymentVoucherNumber').value.trim() || null,
+            beneficiaryAccountID: document.getElementById('BeneficiaryAccountID').value.trim(),
+            paymentAccountID:     document.getElementById('PaymentAccountID').value.trim(),
+            coinsID:              document.getElementById('CoinsID').value.trim(),
+            amount:               parseFloat(document.getElementById('Amount').value) || 0,
+            exchangeRate:         parseFloat(document.getElementById('ExchangeRate').value) || 1,
+            paymentMethod:        parseInt(document.getElementById('PaymentMethod').value, 10) || null,
+            notes:                document.getElementById('Notes').value.trim() || null,
+            voucherDate:          document.getElementById('PaymentVoucherDate').value || null,
         };
 
         try {
@@ -817,27 +861,27 @@ function initPaymentVoucherPage() {
                 body: JSON.stringify(payload),
             });
 
-            const data = await response.json();
+            const data = await parseJsonSafely(response);
 
-            if (!data.success) {
+            if (!response.ok || !data.success) {
                 toastError(handleApiError(data));
                 return false;
             }
 
             const inner = unwrap(data);
             const voucher = inner.voucher || {};
-
-            const newId = voucher.paymentID || inner.voucherID || id;
-            const newNumber = voucher.voucherNumber || inner.voucherNumber;
-            const newIsPosted = !!(inner.isPosted ?? voucher.isPosted);
+            const newId = voucher.paymentID || inner.voucherID || data.voucherID || id;
+            const newNumber = voucher.voucherNumber || inner.voucherNumber || data.voucherNumber;
+            const newIsPosted = !!(inner.isPosted ?? voucher.isPosted ?? data.isPosted);
 
             toastSuccess(isEdit ? 'تم تعديل السند بنجاح.' : 'تم حفظ السند بنجاح.');
 
             if (newId) {
-                $('PaymentVoucherNumber').dataset.id = newId;
+                document.getElementById('PaymentVoucherNumber').dataset.id = newId;
             }
+
             if (newNumber) {
-                $('PaymentVoucherNumber').value = newNumber;
+                document.getElementById('PaymentVoucherNumber').value = newNumber;
             }
 
             currentVoucherIsPosted = newIsPosted;
@@ -846,7 +890,7 @@ function initPaymentVoucherPage() {
             updateActionButtons('view', currentVoucherIsPosted, !!newId);
             updateDisplay();
 
-            if (newId && !opts.skipReload) {
+            if (!isEdit && newId) {
                 saveInProgress = false;
                 await loadVoucher(newId);
                 return true;
@@ -858,8 +902,8 @@ function initPaymentVoucherPage() {
             return true;
 
         } catch (error) {
-            console.error('❌ فشل حفظ السند:', error);
-            toastError('تعذر الاتصال بالخادم. تحقق من اتصالك بالإنترنت ثم أعد المحاولة.');
+            console.error('❌ خطأ في الحفظ:', error);
+            toastError('فشل الاتصال بالخادم. يرجى المحاولة مرة أخرى.');
             return false;
 
         } finally {
@@ -867,8 +911,8 @@ function initPaymentVoucherPage() {
 
             if (state.mode !== 'view') {
                 ['btnSavePaymentVoucher', 'btnSaveAndNewPaymentVoucher']
-                    .forEach(id => {
-                        const btn = $(id);
+                    .forEach(btnId => {
+                        const btn = document.getElementById(btnId);
                         if (btn) btn.disabled = false;
                     });
             }
@@ -877,41 +921,41 @@ function initPaymentVoucherPage() {
         }
     };
 
-    // ══════════════════════════════════════════════════════════
+    // ═══════════════════════════════════════════════════════════
     // SAVE + NEW
-    // ══════════════════════════════════════════════════════════
+    // ═══════════════════════════════════════════════════════════
 
     window.saveAndNewVoucher = async function () {
         if (saveInProgress) return;
 
-        const saved = await saveVoucher({ skipReload: true });
+        const saved = await saveVoucher();
 
         if (saved === true) {
             await resetVoucher();
         }
     };
 
-    // ══════════════════════════════════════════════════════════
+    // ═══════════════════════════════════════════════════════════
     // EDIT
-    // ══════════════════════════════════════════════════════════
+    // ═══════════════════════════════════════════════════════════
 
     window.editVoucher = function () {
         if (saveInProgress) return;
 
-        const id = $('PaymentVoucherNumber').dataset.id;
+        const id = document.getElementById('PaymentVoucherNumber').dataset.id;
 
         if (!id) {
-            toastWarning('لا يوجد سند محدد للتعديل. اختر سنداً من البحث أولاً.');
+            toastError('لا يوجد سند محدد للتعديل.');
             return;
         }
 
         if (currentVoucherIsPosted) {
-            toastError('لا يمكن تعديل سند مُرحّل. يرجى إلغاء الترحيل أولاً.');
+            toastError('لا يمكن التعديل لأن السند مُرحّل. ألغِ الترحيل أولاً.');
             return;
         }
 
         originalVoucherData = captureVoucherData();
-        originalPaymentAccountID = $('PaymentAccountID').value.trim();
+        originalPaymentAccountID = document.getElementById('PaymentAccountID').value.trim();
 
         state.setMode('edit');
         updateActionButtons('edit', false, true);
@@ -919,9 +963,9 @@ function initPaymentVoucherPage() {
         toastInfo('يمكنك الآن تعديل بيانات سند الصرف');
     };
 
-    // ══════════════════════════════════════════════════════════
+    // ═══════════════════════════════════════════════════════════
     // CANCEL
-    // ══════════════════════════════════════════════════════════
+    // ═══════════════════════════════════════════════════════════
 
     window.cancelVoucher = async function () {
         if (saveInProgress) return;
@@ -942,15 +986,15 @@ function initPaymentVoucherPage() {
         toastInfo('تم إلغاء العملية');
     };
 
-    // ══════════════════════════════════════════════════════════
+    // ═══════════════════════════════════════════════════════════
     // PRINT
-    // ══════════════════════════════════════════════════════════
+    // ═══════════════════════════════════════════════════════════
 
     window.printVoucher = function () {
-        const voucherId = $('PaymentVoucherNumber').dataset.id;
+        const voucherId = document.getElementById('PaymentVoucherNumber').dataset.id;
 
         if (!voucherId) {
-            toastWarning('لا يمكن الطباعة قبل حفظ السند. يرجى حفظ السند أولاً.');
+            toastError('لا يمكن الطباعة لأنه لا يوجد سند محفوظ. يرجى حفظ السند أولاً.');
             return;
         }
 
@@ -959,18 +1003,15 @@ function initPaymentVoucherPage() {
         window.open(printUrl, '_blank', 'width=900,height=700');
     };
 
-    // ══════════════════════════════════════════════════════════
-    // POST / UNPOST
-    // ══════════════════════════════════════════════════════════
+    // ═══════════════════════════════════════════════════════════
+    // POST — ترحيل
+    // ═══════════════════════════════════════════════════════════
 
     window.postVoucher = async function () {
         if (saveInProgress) return;
 
-        const id = $('PaymentVoucherNumber').dataset.id;
-        if (!id) {
-            toastWarning('لا يوجد سند محدد. اختر سنداً من البحث أولاً.');
-            return;
-        }
+        const id = document.getElementById('PaymentVoucherNumber').dataset.id;
+        if (!id) { toastError('لا يوجد سند محدد.'); return; }
 
         const msg = 'هل تريد ترحيل هذا السند؟\nسيتم إنشاء القيد المحاسبي.';
 
@@ -983,18 +1024,21 @@ function initPaymentVoucherPage() {
         saveInProgress = true;
 
         try {
-            const response = await fetch(`${API}/${id}/post`, {
-                method: 'POST',
-                headers: {
-                    'Accept': 'application/json',
-                    'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]')?.content || '',
-                },
-            });
+            const response = await fetch(
+                `${API}/${id}/post`,
+                {
+                    method: 'POST',
+                    headers: {
+                        'Accept': 'application/json',
+                        'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]')?.content || '',
+                    },
+                }
+            );
 
-            const data = await response.json();
+            const data = await parseJsonSafely(response);
 
-            if (!data.success) {
-                toastError(handleApiError(data, 'تعذر ترحيل السند. يرجى المحاولة لاحقاً.'));
+            if (!response.ok || !data.success) {
+                toastError(handleApiError(data, 'فشل ترحيل السند.'));
                 return;
             }
 
@@ -1004,23 +1048,24 @@ function initPaymentVoucherPage() {
             await loadVoucher(id);
 
         } catch (error) {
-            console.error('❌ فشل ترحيل السند:', error);
-            toastError('تعذر الاتصال بالخادم. تحقق من اتصالك بالإنترنت.');
+            console.error('❌ خطأ في الترحيل:', error);
+            toastError('فشل الاتصال بالخادم.');
         } finally {
             saveInProgress = false;
         }
     };
 
+    // ═══════════════════════════════════════════════════════════
+    // UNPOST — إلغاء الترحيل
+    // ═══════════════════════════════════════════════════════════
+
     window.unpostVoucher = async function () {
         if (saveInProgress) return;
 
-        const id = $('PaymentVoucherNumber').dataset.id;
-        if (!id) {
-            toastWarning('لا يوجد سند محدد. اختر سنداً من البحث أولاً.');
-            return;
-        }
+        const id = document.getElementById('PaymentVoucherNumber').dataset.id;
+        if (!id) { toastError('لا يوجد سند محدد.'); return; }
 
-        const msg = 'هل تريد إلغاء ترحيل هذا السند؟\nسيتم حذف القيد المحاسبي المرتبط.';
+        const msg = 'هل تريد إلغاء ترحيل هذا السند؟\nسيتم حذف القيد المحاسبي.';
 
         const ok = typeof window.appConfirm === 'function'
             ? await window.appConfirm(msg, {
@@ -1035,37 +1080,40 @@ function initPaymentVoucherPage() {
         saveInProgress = true;
 
         try {
-            const response = await fetch(`${API}/${id}/unpost`, {
-                method: 'POST',
-                headers: {
-                    'Accept': 'application/json',
-                    'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]')?.content || '',
-                },
-            });
+            const response = await fetch(
+                `${API}/${id}/unpost`,
+                {
+                    method: 'POST',
+                    headers: {
+                        'Accept': 'application/json',
+                        'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]')?.content || '',
+                    },
+                }
+            );
 
-            const data = await response.json();
+            const data = await parseJsonSafely(response);
 
-            if (!data.success) {
-                toastError(handleApiError(data, 'تعذر إلغاء ترحيل السند. يرجى المحاولة لاحقاً.'));
+            if (!response.ok || !data.success) {
+                toastError(handleApiError(data, 'فشل إلغاء الترحيل.'));
                 return;
             }
 
-            toastSuccess(data.message || 'تم إلغاء ترحيل السند بنجاح.');
+            toastSuccess(data.message || 'تم إلغاء الترحيل بنجاح.');
 
             saveInProgress = false;
             await loadVoucher(id);
 
         } catch (error) {
-            console.error('❌ فشل إلغاء الترحيل:', error);
-            toastError('تعذر الاتصال بالخادم. تحقق من اتصالك بالإنترنت.');
+            console.error('❌ خطأ في إلغاء الترحيل:', error);
+            toastError('فشل الاتصال بالخادم.');
         } finally {
             saveInProgress = false;
         }
     };
 
-    // ══════════════════════════════════════════════════════════
+    // ═══════════════════════════════════════════════════════════
     // SEARCH
-    // ══════════════════════════════════════════════════════════
+    // ═══════════════════════════════════════════════════════════
 
     window.searchVoucher = function () {
         if (saveInProgress) return;
@@ -1076,91 +1124,59 @@ function initPaymentVoucherPage() {
     let searchTimeout = null;
 
     function openSearchModal() {
-        const modalEl = $('PaymentVoucherSearchModal');
-        if (!modalEl) return;
+        const modalEl = document.getElementById('PaymentVoucherSearchModal');
 
         if (!searchModal) {
             searchModal = new bootstrap.Modal(modalEl);
         }
 
-        $('PaymentVoucherSearchInput').value = '';
+        document.getElementById('PaymentVoucherSearchInput').value = '';
 
-        searchPagination = { cursor: null, hasMore: false, loading: false };
-
-        $('PaymentVoucherSearchResults').innerHTML =
+        document.getElementById('PaymentVoucherSearchResults').innerHTML =
             '<tr><td colspan="9" class="text-center text-muted py-4">جاري التحميل...</td></tr>';
-
-        $('PaymentVoucherLoadMore')?.classList.add('d-none');
 
         searchModal.show();
 
         setTimeout(() => {
-            $('PaymentVoucherSearchInput')?.focus();
+            document.getElementById('PaymentVoucherSearchInput')?.focus();
             performSearch();
         }, 300);
     }
 
-    // ══════════════════════════════════════════════════════════
+    // ═══════════════════════════════════════════════════════════
     // PERFORM SEARCH
-    // ══════════════════════════════════════════════════════════
+    // ═══════════════════════════════════════════════════════════
 
-    async function performSearch(loadMore = false) {
-        const search = $('PaymentVoucherSearchInput').value.trim();
-        const tbody = $('PaymentVoucherSearchResults');
+    async function performSearch() {
+        const search = document.getElementById('PaymentVoucherSearchInput').value.trim();
+        const tbody = document.getElementById('PaymentVoucherSearchResults');
 
-        if (searchPagination.loading) return;
-
-        if (!loadMore) {
-            searchPagination = { cursor: null, hasMore: false, loading: false };
-            tbody.innerHTML =
-                '<tr><td colspan="9" class="text-center text-muted py-4">جاري البحث...</td></tr>';
-        }
-
-        searchPagination.loading = true;
-
-        let url = `${API}/list?search=${encodeURIComponent(search)}`;
-        if (loadMore && searchPagination.cursor) {
-            url += `&cursor=${encodeURIComponent(searchPagination.cursor)}`;
-        }
+        tbody.innerHTML =
+            '<tr><td colspan="9" class="text-center text-muted py-4">جاري البحث...</td></tr>';
 
         try {
-            const response = await fetch(url, {
-                headers: { 'Accept': 'application/json' },
-            });
+            const response = await fetch(
+                `${API}/list?search=${encodeURIComponent(search)}`,
+                { headers: { 'Accept': 'application/json' } }
+            );
 
-            const data = await response.json();
+            const data = await parseJsonSafely(response);
+            const payload = unwrap(data);
+            const rows = pickArray(payload, 'rows', 'data');
 
-            if (!data.success) {
-                if (!loadMore) {
-                    tbody.innerHTML =
-                        '<tr><td colspan="9" class="text-center text-danger py-4">تعذر تحميل النتائج</td></tr>';
-                    toastError(handleApiError(data, 'تعذر تحميل قائمة السندات.'));
-                }
-                return;
-            }
+            tbody.innerHTML = '';
 
-            const inner = unwrap(data);
-            const rows = pickArray(inner, 'rows', 'data');
-            const meta = inner.meta || {};
-
-            if (!loadMore) {
-                tbody.innerHTML = '';
-            }
-
-            if (rows.length === 0) {
-                if (!loadMore) {
-                    tbody.innerHTML =
-                        '<tr><td colspan="9" class="text-center text-muted py-4">لا توجد سندات مطابقة</td></tr>';
-                } else {
-                    toastInfo('لا توجد نتائج إضافية.');
-                }
-                updateLoadMoreButton(false, null);
+            if (!response.ok || !data.success || rows.length === 0) {
+                tbody.innerHTML =
+                    '<tr><td colspan="9" class="text-center text-muted py-4">لا توجد نتائج</td></tr>';
                 return;
             }
 
             rows.forEach(row => {
                 const tr = document.createElement('tr');
                 tr.style.cursor = 'pointer';
+
+                const voucherId = row.paymentID || row.id;
 
                 const paymentMethodText = {
                     2: 'نقد',
@@ -1173,35 +1189,35 @@ function initPaymentVoucherPage() {
 
                 tr.innerHTML = `
                     <td class="text-center fw-bold">
-                        ${esc(row.voucherNumber)}
+                        ${row.voucherNumber}
                     </td>
 
                     <td class="text-center">
-                        ${esc(row.voucherDate)}
+                        ${row.voucherDate}
                     </td>
 
                     <td>
-                        ${esc(row.beneficiaryAccountCode || '')}
+                        ${row.beneficiaryAccountCode || ''}
                         ${row.beneficiaryAccountCode ? ' - ' : ''}
-                        ${esc(row.beneficiaryAccountName || row.beneficiaryName || '')}
+                        ${row.beneficiaryAccountName || row.beneficiaryName || ''}
                     </td>
 
                     <td>
-                        ${esc(row.paymentAccountCode || '')}
+                        ${row.paymentAccountCode || ''}
                         ${row.paymentAccountCode ? ' - ' : ''}
-                        ${esc(row.paymentAccountName || '')}
+                        ${row.paymentAccountName || ''}
                     </td>
 
                     <td class="text-center text-danger fw-bold">
-                        ${esc(parseFloat(row.amount || 0).toFixed(2))}
+                        ${parseFloat(row.amount || 0).toFixed(2)}
                     </td>
 
                     <td class="text-center">
-                        ${esc(row.currencyCode || '—')}
+                        ${row.currencyCode || '—'}
                     </td>
 
                     <td class="text-center">
-                        ${esc(paymentMethodText)}
+                        ${paymentMethodText}
                     </td>
 
                     <td class="text-center">
@@ -1223,7 +1239,7 @@ function initPaymentVoucherPage() {
                     btnUnpost.title = 'إلغاء الترحيل';
                     btnUnpost.addEventListener('click', async e => {
                         e.stopPropagation();
-                        await quickUnpost(row.paymentID || row.id);
+                        await quickUnpost(voucherId);
                     });
                     tdActions.appendChild(btnUnpost);
                 } else {
@@ -1234,7 +1250,7 @@ function initPaymentVoucherPage() {
                     btnPost.title = 'ترحيل';
                     btnPost.addEventListener('click', async e => {
                         e.stopPropagation();
-                        await quickPost(row.paymentID || row.id);
+                        await quickPost(voucherId);
                     });
                     tdActions.appendChild(btnPost);
                 }
@@ -1246,79 +1262,30 @@ function initPaymentVoucherPage() {
                 btnDelete.title = 'حذف السند نهائياً';
                 btnDelete.addEventListener('click', async e => {
                     e.stopPropagation();
-                    await deletePaymentVoucher(
-                        row.paymentID || row.id,
-                        row.voucherNumber
-                    );
+                    await deletePaymentVoucher(voucherId, row.voucherNumber);
                 });
                 tdActions.appendChild(btnDelete);
 
                 tr.addEventListener('click', () => {
-                    loadVoucher(row.paymentID || row.id);
+                    loadVoucher(voucherId);
                     searchModal.hide();
                 });
 
                 tbody.appendChild(tr);
             });
 
-            const nextCursor = meta.next_cursor || null;
-            const hasMore = !!meta.has_more;
-            searchPagination.cursor = nextCursor;
-            searchPagination.hasMore = hasMore;
-            updateLoadMoreButton(hasMore, nextCursor);
-
         } catch (error) {
-            console.error('❌ فشل تحميل نتائج البحث:', error);
-            if (!loadMore) {
-                tbody.innerHTML =
-                    '<tr><td colspan="9" class="text-center text-danger py-4">تعذر الاتصال بالخادم</td></tr>';
-                toastError('تعذر تحميل السندات. تحقق من اتصالك بالإنترنت.');
-            }
-        } finally {
-            searchPagination.loading = false;
+            console.error('❌ خطأ في البحث:', error);
+            tbody.innerHTML =
+                '<tr><td colspan="9" class="text-center text-danger py-4">فشل الاتصال بالخادم</td></tr>';
         }
     }
 
-    function updateLoadMoreButton(show, cursor) {
-        let btn = $('PaymentVoucherLoadMore');
-
-        if (!btn) {
-            const tbody = $('PaymentVoucherSearchResults');
-            if (!tbody) return;
-
-            const wrapper = tbody.closest('table')?.parentElement;
-            if (!wrapper) return;
-
-            const container = document.createElement('div');
-            container.className = 'text-center my-2';
-
-            btn = document.createElement('button');
-            btn.id = 'PaymentVoucherLoadMore';
-            btn.type = 'button';
-            btn.className = 'btn btn-sm btn-outline-primary d-none';
-            btn.innerHTML = '<i class="bi bi-arrow-down-circle me-1"></i> تحميل المزيد';
-
-            btn.addEventListener('click', () => {
-                if (!searchPagination.loading && searchPagination.hasMore) {
-                    performSearch(true);
-                }
-            });
-
-            container.appendChild(btn);
-            wrapper.appendChild(container);
-        }
-
-        btn.classList.toggle('d-none', !show);
-        btn.disabled = !cursor;
-    }
-
-    // ══════════════════════════════════════════════════════════
+    // ═══════════════════════════════════════════════════════════
     // DELETE
-    // ══════════════════════════════════════════════════════════
+    // ═══════════════════════════════════════════════════════════
 
     async function deletePaymentVoucher(id, voucherNumber) {
-        if (saveInProgress) return;
-
         const label = voucherNumber ? 'رقم ' + voucherNumber : '#' + id;
 
         const msg = 'هل أنت متأكد من حذف السند ' + label + '؟\nلا يمكن التراجع عن هذه العملية.';
@@ -1333,27 +1300,28 @@ function initPaymentVoucherPage() {
 
         if (!ok) return;
 
-        saveInProgress = true;
-
         try {
-            const response = await fetch(`${API}/${id}`, {
-                method: 'DELETE',
-                headers: {
-                    'Accept': 'application/json',
-                    'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]')?.content || '',
-                },
-            });
+            const response = await fetch(
+                `${API}/${id}`,
+                {
+                    method: 'DELETE',
+                    headers: {
+                        'Accept': 'application/json',
+                        'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]')?.content || '',
+                    },
+                }
+            );
 
-            const data = await response.json();
+            const data = await parseJsonSafely(response);
 
-            if (!data.success) {
-                toastError(handleApiError(data, 'تعذر حذف السند. يرجى المحاولة لاحقاً.'));
+            if (!response.ok || !data.success) {
+                toastError(handleApiError(data, 'فشل حذف السند.'));
                 return;
             }
 
             toastSuccess('تم حذف السند بنجاح.');
 
-            const currentID = $('PaymentVoucherNumber').dataset.id;
+            const currentID = document.getElementById('PaymentVoucherNumber').dataset.id;
 
             if (currentID && String(currentID) === String(id)) {
                 clearForm();
@@ -1363,20 +1331,23 @@ function initPaymentVoucherPage() {
             performSearch();
 
         } catch (error) {
-            console.error('❌ فشل حذف السند:', error);
-            toastError('تعذر الاتصال بالخادم. تحقق من اتصالك بالإنترنت.');
-        } finally {
-            saveInProgress = false;
+            console.error('❌ خطأ في الحذف:', error);
+            toastError('فشل الاتصال بالخادم. يرجى المحاولة مرة أخرى.');
         }
     }
 
-    // ══════════════════════════════════════════════════════════
+    // ═══════════════════════════════════════════════════════════
     // QUICK POST / UNPOST
-    // ══════════════════════════════════════════════════════════
+    // ═══════════════════════════════════════════════════════════
+
+    async function syncLoadedVoucherIfMatches(id) {
+        const currentID = document.getElementById('PaymentVoucherNumber')?.dataset.id;
+        if (currentID && String(currentID) === String(id) && state.mode === 'view') {
+            await loadVoucher(id);
+        }
+    }
 
     async function quickPost(id) {
-        if (saveInProgress) return;
-
         const msg = 'هل تريد ترحيل هذا السند؟';
 
         const ok = typeof window.appConfirm === 'function'
@@ -1385,44 +1356,30 @@ function initPaymentVoucherPage() {
 
         if (!ok) return;
 
-        saveInProgress = true;
-
         try {
-            const r = await fetch(`${API}/${id}/post`, {
-                method: 'POST',
-                headers: {
-                    'Accept': 'application/json',
-                    'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]')?.content || '',
-                },
-            });
-            const d = await r.json();
+            const r = await fetch(
+                `${API}/${id}/post`,
+                {
+                    method: 'POST',
+                    headers: {
+                        'Accept': 'application/json',
+                        'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]')?.content || '',
+                    },
+                }
+            );
+            const d = await parseJsonSafely(r);
 
-            if (!d.success) {
-                toastError(handleApiError(d, 'تعذر ترحيل السند.'));
-                return;
-            }
-            toastSuccess(d.message || 'تم ترحيل السند بنجاح.');
-
-            const currentID = $('PaymentVoucherNumber').dataset.id;
-            if (currentID && String(currentID) === String(id)) {
-                saveInProgress = false;
-                await loadVoucher(id);
-                performSearch();
-                return;
-            }
-
-            performSearch();
+            if (!r.ok || !d.success) { toastError(handleApiError(d, 'فشل.')); return; }
+            toastSuccess(d.message || 'تم الترحيل.');
+            await performSearch();
+            await syncLoadedVoucherIfMatches(id);
         } catch (e) {
-            console.error('❌ فشل ترحيل السند:', e);
-            toastError('تعذر الاتصال بالخادم. تحقق من اتصالك بالإنترنت.');
-        } finally {
-            saveInProgress = false;
+            console.error(e);
+            toastError('فشل الاتصال.');
         }
     }
 
     async function quickUnpost(id) {
-        if (saveInProgress) return;
-
         const msg = 'هل تريد إلغاء ترحيل هذا السند؟';
 
         const ok = typeof window.appConfirm === 'function'
@@ -1435,77 +1392,58 @@ function initPaymentVoucherPage() {
 
         if (!ok) return;
 
-        saveInProgress = true;
-
         try {
-            const r = await fetch(`${API}/${id}/unpost`, {
-                method: 'POST',
-                headers: {
-                    'Accept': 'application/json',
-                    'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]')?.content || '',
-                },
-            });
-            const d = await r.json();
+            const r = await fetch(
+                `${API}/${id}/unpost`,
+                {
+                    method: 'POST',
+                    headers: {
+                        'Accept': 'application/json',
+                        'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]')?.content || '',
+                    },
+                }
+            );
+            const d = await parseJsonSafely(r);
 
-            if (!d.success) {
-                toastError(handleApiError(d, 'تعذر إلغاء ترحيل السند.'));
-                return;
-            }
-            toastSuccess(d.message || 'تم إلغاء الترحيل بنجاح.');
-
-            const currentID = $('PaymentVoucherNumber').dataset.id;
-            if (currentID && String(currentID) === String(id)) {
-                saveInProgress = false;
-                await loadVoucher(id);
-                performSearch();
-                return;
-            }
-
-            performSearch();
+            if (!r.ok || !d.success) { toastError(handleApiError(d, 'فشل.')); return; }
+            toastSuccess(d.message || 'تم إلغاء الترحيل.');
+            await performSearch();
+            await syncLoadedVoucherIfMatches(id);
         } catch (e) {
-            console.error('❌ فشل إلغاء الترحيل:', e);
-            toastError('تعذر الاتصال بالخادم. تحقق من اتصالك بالإنترنت.');
-        } finally {
-            saveInProgress = false;
+            console.error(e);
+            toastError('فشل الاتصال.');
         }
     }
 
-    // ══════════════════════════════════════════════════════════
+    // ═══════════════════════════════════════════════════════════
     // LOAD VOUCHER
-    // ══════════════════════════════════════════════════════════
+    // ═══════════════════════════════════════════════════════════
 
     async function loadVoucher(id) {
         if (saveInProgress) return;
 
         try {
-            const response = await fetch(`${API}/${id}`, {
-                headers: { 'Accept': 'application/json' },
-            });
+            const response = await fetch(
+                `${API}/${id}`,
+                { headers: { 'Accept': 'application/json' } }
+            );
 
-            const data = await response.json();
+            const data = await parseJsonSafely(response);
+            const payload = unwrap(data);
+            const v = payload.voucher || data.voucher;
+            const balance = payload.balance || {};
 
-            if (!data.success) {
-                toastError(handleApiError(data, 'تعذر تحميل السند.'));
+            if (!response.ok || !data.success || !v) {
+                toastError(handleApiError(data, 'فشل تحميل السند.'));
                 return;
             }
 
-            const inner = unwrap(data);
-            const v = inner.voucher;
-            const balance = inner.balance || {};
+            document.getElementById('PaymentVoucherNumber').value = v.voucherNumber;
+            document.getElementById('PaymentVoucherNumber').dataset.id = v.paymentID || v.id;
+            document.getElementById('PaymentVoucherDate').value = v.voucherDate;
 
-            if (!v) {
-                toastError('لم يتم العثور على بيانات السند.');
-                return;
-            }
-
-            currentVoucherIsPosted = !!v.isPosted;
-
-            $('PaymentVoucherNumber').value = v.voucherNumber;
-            $('PaymentVoucherNumber').dataset.id = v.paymentID || v.id;
-            $('PaymentVoucherDate').value = v.voucherDate;
-
-            $('BeneficiaryAccountID').value = v.beneficiaryAccountID;
-            $('BeneficiaryAccountName').value =
+            document.getElementById('BeneficiaryAccountID').value = v.beneficiaryAccountID;
+            document.getElementById('BeneficiaryAccountName').value =
                 (v.beneficiaryAccountCode || '') +
                 ' - ' +
                 (v.beneficiaryAccountName || v.beneficiaryName || '');
@@ -1513,21 +1451,20 @@ function initPaymentVoucherPage() {
             beneficiaryBalanceInfo = {
                 id: v.beneficiaryAccountID,
                 name: v.beneficiaryAccountName || v.beneficiaryName,
-                balance: parseFloat(balance.beneficiary?.before) || 0,
-                nature: parseInt(
-                    balance.beneficiary?.nature ?? v.beneficiaryNature ?? 0
-                ),
+                balance: parseFloat(balance.beneficiary?.before ?? v.beneficiaryBalanceBefore) || 0,
+                nature: parseInt(balance.beneficiary?.nature ?? v.beneficiaryNature ?? 0, 10),
             };
 
-            $('PaymentMethod').value =
+            document.getElementById('PaymentMethod').value =
                 v.paymentMethod ? String(v.paymentMethod) : '';
 
             if (v.paymentMethod) {
-                $('PaymentMethod').dispatchEvent(new Event('change'));
+                document.getElementById('PaymentMethod')
+                    .dispatchEvent(new Event('change'));
             }
 
-            $('PaymentAccountID').value = v.paymentAccountID;
-            $('PaymentAccountName').value =
+            document.getElementById('PaymentAccountID').value = v.paymentAccountID;
+            document.getElementById('PaymentAccountName').value =
                 (v.paymentAccountCode || '') +
                 ' - ' +
                 (v.paymentAccountName || '');
@@ -1535,18 +1472,18 @@ function initPaymentVoucherPage() {
             currentBalanceInfo = {
                 id: v.paymentAccountID,
                 name: v.paymentAccountName,
-                balance: parseFloat(balance.payment?.before) || 0,
+                balance: parseFloat(balance.payment?.before ?? v.paymentBalanceBefore) || 0,
             };
 
             originalPaymentAccountID = v.paymentAccountID;
             originalPaymentLocalAmount = parseFloat(v.localAmount) || 0;
 
-            $('Amount').value = v.amount;
-            $('CoinsID').value = v.currencyID || v.coinsID;
-            $('ExchangeRate').value = v.exchangeRate;
-            $('Notes').value = v.notes || '';
+            document.getElementById('Amount').value = v.amount;
+            document.getElementById('CoinsID').value = v.currencyID || v.coinsID;
+            document.getElementById('ExchangeRate').value = v.exchangeRate;
+            document.getElementById('Notes').value = v.notes || '';
 
-            const coinsSelect = $('CoinsID');
+            const coinsSelect = document.getElementById('CoinsID');
             if (coinsSelect) {
                 coinsSelect.disabled = true;
                 coinsSelect.classList.add('bg-body-secondary');
@@ -1554,8 +1491,11 @@ function initPaymentVoucherPage() {
 
             lockExchangeRate();
 
+            currentVoucherIsPosted = !!v.isPosted;
+
             updateSummary();
             updateDisplay();
+            updateVoucherMetaDisplay(v);
 
             state.setMode('view');
             updateActionButtons('view', currentVoucherIsPosted, true);
@@ -1563,72 +1503,77 @@ function initPaymentVoucherPage() {
             toastSuccess('تم تحميل السند');
 
         } catch (error) {
-            console.error('❌ فشل تحميل السند:', error);
-            toastError('تعذر تحميل السند. تحقق من اتصالك بالإنترنت.');
+            console.error('❌ خطأ:', error);
+            toastError('فشل تحميل السند.');
         }
     }
 
-    // ══════════════════════════════════════════════════════════
+    // ═══════════════════════════════════════════════════════════
     // EVENTS
-    // ══════════════════════════════════════════════════════════
+    // ═══════════════════════════════════════════════════════════
 
-    $('Amount')?.addEventListener('input', updateSummary);
+    document.getElementById('Amount')
+        ?.addEventListener('input', updateSummary);
 
-    $('PaymentVoucherSearchInput')?.addEventListener('input', function () {
-        clearTimeout(searchTimeout);
-        searchTimeout = setTimeout(() => performSearch(false), 300);
-    });
+    document.getElementById('PaymentVoucherSearchInput')
+        ?.addEventListener('input', function () {
+            clearTimeout(searchTimeout);
+            searchTimeout = setTimeout(performSearch, 300);
+        });
 
-    $('PaymentVoucherClearBtn')?.addEventListener('click', function () {
-        $('PaymentVoucherSearchInput').value = '';
-        $('PaymentVoucherSearchInput').focus();
-        performSearch(false);
-    });
+    document.getElementById('PaymentVoucherClearBtn')
+        ?.addEventListener('click', function () {
+            document.getElementById('PaymentVoucherSearchInput').value = '';
+            document.getElementById('PaymentVoucherSearchInput').focus();
+            performSearch();
+        });
 
-    $('PaymentVoucherSearchInput')?.addEventListener('keydown', function (e) {
-        if (e.key === 'Enter') {
-            e.preventDefault();
-            performSearch(false);
-        }
-    });
+    document.getElementById('PaymentVoucherSearchInput')
+        ?.addEventListener('keydown', function (e) {
+            if (e.key === 'Enter') {
+                e.preventDefault();
+                performSearch();
+            }
+        });
 
-    $('btnNewPaymentVoucher')?.addEventListener('click', resetVoucher);
-    $('btnSavePaymentVoucher')?.addEventListener('click', saveVoucher);
-    $('btnSaveAndNewPaymentVoucher')?.addEventListener('click', saveAndNewVoucher);
-    $('btnEditPaymentVoucher')?.addEventListener('click', editVoucher);
-    $('btnCancelPaymentVoucher')?.addEventListener('click', cancelVoucher);
-    $('btnPrintPaymentVoucher')?.addEventListener('click', printVoucher);
-    $('btnSearchPaymentVoucher')?.addEventListener('click', searchVoucher);
-    $('btnPostPaymentVoucher')?.addEventListener('click', postVoucher);
-    $('btnUnpostPaymentVoucher')?.addEventListener('click', unpostVoucher);
+    document.getElementById('btnNewPaymentVoucher')
+        ?.addEventListener('click', resetVoucher);
 
-    // ══════════════════════════════════════════════════════════
-    // BEFOREUNLOAD
-    // ══════════════════════════════════════════════════════════
+    document.getElementById('btnSavePaymentVoucher')
+        ?.addEventListener('click', saveVoucher);
 
-    // ✅ BEFOREUNLOAD انتقل مركزياً إلى shared/navigation-guard.js (المرحلة 2)
-    //    نفس المنطق: view→صمت، add فارغ→صمت، غير ذلك→hasChanges()
-    //    (الاحتفاظ بنسخة محلية كان يسبب مربع متصفح مزدوجاً بعد
-    //    "تجاهل والمغادرة" من المودال المركزي)
+    document.getElementById('btnSaveAndNewPaymentVoucher')
+        ?.addEventListener('click', saveAndNewVoucher);
 
-    // ══════════════════════════════════════════════════════════
+    document.getElementById('btnEditPaymentVoucher')
+        ?.addEventListener('click', editVoucher);
+
+    document.getElementById('btnCancelPaymentVoucher')
+        ?.addEventListener('click', cancelVoucher);
+
+    document.getElementById('btnPrintPaymentVoucher')
+        ?.addEventListener('click', printVoucher);
+
+    document.getElementById('btnSearchPaymentVoucher')
+        ?.addEventListener('click', searchVoucher);
+
+    document.getElementById('btnPostPaymentVoucher')
+        ?.addEventListener('click', postVoucher);
+
+    document.getElementById('btnUnpostPaymentVoucher')
+        ?.addEventListener('click', unpostVoucher);
+
+    // ═══════════════════════════════════════════════════════════
     // INITIALIZE
-    // ══════════════════════════════════════════════════════════
+    // ═══════════════════════════════════════════════════════════
 
     clearForm();
     loadNextVoucherNumber();
-
-    // ══════════════════
-    // ✅ حارس التنقّل (shared/navigation-guard.js)
-    // يستخدم أدوات هذا الملف: hasChanges (س573) + hasAnyInput (س580)
-    // منطق مطابق للـ beforeunload المركزي — لا إنذار كاذب لسند جديد فارغ
-    // ══════════════════
 
     window.NavigationGuard?.register(() => {
         if (saveInProgress) return false;
         if (state.mode === 'view') return false;
 
-        // سند جديد فارغ (لا لقطة) — الفحص على الإدخال الفعلي فقط
         if (state.mode === 'add' && !originalVoucherData) return hasAnyInput();
 
         return hasChanges();

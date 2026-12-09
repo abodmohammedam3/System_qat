@@ -252,26 +252,26 @@ document.addEventListener('DOMContentLoaded', () => {
 
         rows.forEach((r, i) => {
             const statusBadge = r.status === 'invoiced'
-                ? '<span class="badge bg-success-subtle text-success"><i class="bi bi-check2-circle"></i> مفوتر</span>'
-                : '<span class="badge bg-warning-subtle text-warning"><i class="bi bi-pencil-square"></i> مسودة</span>';
+                ? '<span class="badge bg-success-subtle text-success"><i class="bi bi-check2-circle me-1"></i> مفوتر</span>'
+                : '<span class="badge bg-warning-subtle text-warning"><i class="bi bi-pencil-square me-1"></i> مسودة</span>';
 
             const tr = document.createElement('tr');
             tr.style.cursor = 'pointer';
             tr.innerHTML = `
-                <td class="text-muted">${i + 1}</td>
+                <td class="text-muted text-center">${i + 1}</td>
                 <td class="fw-semibold">${escapeHtml(r.code)}</td>
-                <td class="text-muted">${escapeHtml(r.distribution_date)}</td>
+                <td class="text-muted text-center">${escapeHtml(r.distribution_date)}</td>
                 <td>${statusBadge}</td>
-                <td class="text-center">${r.details_count}</td>
-                <td class="text-center">${r.customers_count}</td>
-                <td class="text-end text-danger">${fmt(r.total_cost)} ر.ي</td>
-                <td class="text-end text-success">${fmt(r.total_sale)} ر.ي</td>
+                <td class="text-center" dir="ltr">${r.details_count}</td>
+                <td class="text-center" dir="ltr">${r.customers_count}</td>
+                <td class="text-end text-danger" dir="ltr">${fmt(r.total_cost)} ر.ي</td>
+                <td class="text-end text-success" dir="ltr">${fmt(r.total_sale)} ر.ي</td>
                 <td class="text-center" onclick="event.stopPropagation()">
                     <div class="d-inline-flex gap-1">
-                        <button type="button" class="btn btn-sm btn-outline-primary btn-view-dist" title="عرض">
+                        <button type="button" class="btn btn-sm btn-outline-primary btn-view-dist" title="عرض" aria-label="عرض">
                             <i class="bi bi-eye"></i>
                         </button>
-                        <button type="button" class="btn btn-sm btn-outline-danger btn-delete-dist" title="حذف">
+                        <button type="button" class="btn btn-sm btn-outline-danger btn-delete-dist" title="حذف" aria-label="حذف">
                             <i class="bi bi-trash"></i>
                         </button>
                     </div>
@@ -410,10 +410,10 @@ document.addEventListener('DOMContentLoaded', () => {
                         </button>
                         ${d.customer_phone ? `<div class="text-muted" style="font-size:0.7rem;">${escapeHtml(d.customer_phone)}</div>` : ''}
                     </td>
-                    <td class="text-end fw-semibold text-success">${fmt(d.quantity, 3)}</td>
-                    <td class="text-end text-muted">${fmt(d.unit_cost)}</td>
-                    <td class="text-end text-muted">${fmt(d.sale_price)}</td>
-                    <td class="text-end fw-semibold">${fmt(rowTotal)} ر.ي</td>
+                    <td class="text-end fw-semibold text-success" dir="ltr">${fmt(d.quantity, 3)}</td>
+                    <td class="text-end text-muted" dir="ltr">${fmt(d.unit_cost)}</td>
+                    <td class="text-end text-muted" dir="ltr">${fmt(d.sale_price)}</td>
+                    <td class="text-end fw-semibold" dir="ltr">${fmt(rowTotal)} ر.ي</td>
                     <td class="text-center">${invBadge}</td>
                 `;
                 tr.querySelector('.btn-edit-dist-customer')?.addEventListener('click', () => {
@@ -459,7 +459,7 @@ document.addEventListener('DOMContentLoaded', () => {
                         <span class="small">${escapeHtml(l.description || '—')}</span>
                         <span class="text-muted small">(${escapeHtml(l.user)})</span>
                     </div>
-                    <div class="text-muted small" style="font-size:0.75rem;">${escapeHtml(l.created_at)}</div>
+                    <div class="text-muted small" style="font-size:0.75rem;" dir="ltr">${escapeHtml(l.created_at)}</div>
                 </div>
             `).join('');
         } catch (e) {
@@ -516,13 +516,11 @@ document.addEventListener('DOMContentLoaded', () => {
         return clean;
     }
 
-      
     function renderEditCustomerRows() {
         const tbody = $('edcTbody');
         if (!tbody) return;
         tbody.innerHTML = '';
 
-        // استبعاد الصفوف التي تم تعليمها للحذف مؤقتاً قبل الحفظ
         const activeRows = editCustState.rows.filter(r => !editCustState.deletedIds.has(r.id));
 
         if (!activeRows.length) {
@@ -533,7 +531,6 @@ document.addEventListener('DOMContentLoaded', () => {
             return;
         }
 
-        // ترتيب الأعمدة: الفاتورة، الرمز، الصنف والنوع، الكمية، الوحدة، سعر البيع، إجمالي البيع، الحالة، حذف
         activeRows.forEach(r => {
             const rowTotal = num(r._qty) * num(r._price);
             const isRowInvoiced = !!r.is_invoiced;
@@ -571,7 +568,7 @@ document.addEventListener('DOMContentLoaded', () => {
                            ${isRowInvoiced ? 'readonly disabled' : ''}
                            title="${isRowInvoiced ? 'بند مفوتر لا يمكن تعديل سعره' : 'سعر البيع للوحدة'}">
                 </td>
-                <td class="text-end fw-semibold text-success edc-row-total">${fmt(rowTotal)} ر.ي</td>
+                <td class="text-end fw-semibold text-success edc-row-total" dir="ltr">${fmt(rowTotal)} ر.ي</td>
                 <td class="text-center">${statusBadge}</td>
                 <td class="text-center">
                     ${isRowInvoiced ? `
@@ -580,7 +577,7 @@ document.addEventListener('DOMContentLoaded', () => {
                         </button>
                     ` : `
                         <button type="button" class="btn btn-sm btn-outline-danger edc-del-row"
-                                data-row-id="${r.id}" title="حذف الصف">
+                                data-row-id="${r.id}" title="حذف الصف" aria-label="حذف الصف">
                             <i class="bi bi-trash"></i>
                         </button>
                     `}
@@ -592,14 +589,12 @@ document.addEventListener('DOMContentLoaded', () => {
             const totalEl  = tr.querySelector('.edc-row-total');
             const delBtn   = tr.querySelector('.edc-del-row');
 
-            // دالة داخلية لتحديث نص إجمالي البيع للصف
             const refreshRowTotal = () => {
                 if (totalEl) {
                     totalEl.textContent = `${fmt(num(r._qty) * num(r._price))} ر.ي`;
                 }
             };
 
-            // تنظيف قيمة الكمية والتحقق من عدم تجاوز الحد الأقصى المتاح في الدفعة
             qtyInp?.addEventListener('input', () => {
                 let clean = sanitizeDecimalInput(qtyInp.value);
                 let q = num(clean);
@@ -618,7 +613,6 @@ document.addEventListener('DOMContentLoaded', () => {
                 refreshRowTotal();
             });
 
-            // تنظيف قيمة سعر البيع وتحديث إجمالي الصف فوراً
             priceInp?.addEventListener('input', () => {
                 const clean = sanitizeDecimalInput(priceInp.value);
                 if (priceInp.value !== clean) {
@@ -629,7 +623,6 @@ document.addEventListener('DOMContentLoaded', () => {
                 refreshRowTotal();
             });
 
-            // تعليم الصف للحذف وإعادة رسم الجدول
             delBtn?.addEventListener('click', () => {
                 editCustState.deletedIds.add(r.id);
                 renderEditCustomerRows();
@@ -639,11 +632,9 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     }
 
-
     $('edcSaveBtn')?.addEventListener('click', async () => {
         if (isSavingCustomer) return;
 
-        // استبعاد البنود المفوترة من التعديل أو الحذف
         const activeRows = editCustState.rows.filter(r => !editCustState.deletedIds.has(r.id) && !r.is_invoiced);
         const safeDeletedIds = Array.from(editCustState.deletedIds).filter(id => {
             const row = editCustState.rows.find(r => r.id == id);
@@ -776,11 +767,11 @@ document.addEventListener('DOMContentLoaded', () => {
             const tr = document.createElement('tr');
             tr.style.cursor = 'pointer';
             tr.innerHTML = `
-                <td class="text-muted">${i + 1}</td>
+                <td class="text-muted text-center">${i + 1}</td>
                 <td class="fw-semibold">${escapeHtml(inv.number)}</td>
-                <td class="text-muted">${escapeHtml(inv.date)}</td>
+                <td class="text-muted text-center">${escapeHtml(inv.date)}</td>
                 <td>${escapeHtml(inv.supplier)}</td>
-                <td class="text-end fw-semibold">${fmt(inv.total)}</td>
+                <td class="text-end fw-semibold" dir="ltr">${fmt(inv.total)}</td>
             `;
             tr.addEventListener('click', () => {
                 closeInvoicePicker();
@@ -812,6 +803,13 @@ document.addEventListener('DOMContentLoaded', () => {
 
         if ($('invoiceContent')) $('invoiceContent').classList.remove('d-none');
         if ($('invoiceEmpty'))   $('invoiceEmpty').classList.add('d-none');
+
+        if ($('invoiceTbody')) {
+            $('invoiceTbody').innerHTML = `
+                <tr><td colspan="8" class="text-center text-muted py-4">
+                    <div class="spinner-border spinner-border-sm text-primary"></div> جارٍ التحميل...
+                </td></tr>`;
+        }
 
         try {
             const res = await api(`${ROUTES.invoiceSummary}?invoice_id=${inv.id}`);
@@ -885,9 +883,9 @@ document.addEventListener('DOMContentLoaded', () => {
         }
 
         const sorted = [...filtered].sort((a, b) => {
-            const ia = (a.item_name || '').localeCompare(b.item_name || '');
+            const ia = (a.item_name || '').localeCompare(b.item_name || '', 'ar');
             if (ia !== 0) return ia;
-            return (a.customer_name || '').localeCompare(b.customer_name || '');
+            return (a.customer_name || '').localeCompare(b.customer_name || '', 'ar');
         });
 
         thead.innerHTML = `
@@ -895,10 +893,10 @@ document.addEventListener('DOMContentLoaded', () => {
                 <th class="fw-semibold">الصنف</th>
                 <th class="fw-semibold">النوع</th>
                 <th class="fw-semibold">العميل</th>
-                <th class="text-end fw-semibold">الكمية</th>
+                <th class="text-end fw-semibold" dir="ltr">الكمية</th>
                 <th class="text-center fw-semibold">الوحدة</th>
-                <th class="text-end fw-semibold">تكلفة الوحدة</th>
-                <th class="text-end fw-semibold">إجمالي التكلفة</th>
+                <th class="text-end fw-semibold" dir="ltr">تكلفة الوحدة</th>
+                <th class="text-end fw-semibold" dir="ltr">إجمالي التكلفة</th>
                 <th class="text-center fw-semibold">الحالة</th>
             </tr>
         `;
@@ -930,10 +928,10 @@ document.addEventListener('DOMContentLoaded', () => {
                     ${escapeHtml(d.customer_name)}
                     ${d.customer_phone ? `<div class="text-muted" style="font-size:0.7rem;">${escapeHtml(d.customer_phone)}</div>` : ''}
                 </td>
-                <td class="text-end fw-semibold text-success">${fmt(d.quantity, 3)}</td>
+                <td class="text-end fw-semibold text-success" dir="ltr">${fmt(d.quantity, 3)}</td>
                 <td class="text-center small text-muted">${escapeHtml(d.unit_name || '—')}</td>
-                <td class="text-end text-muted">${fmt(d.unit_cost)}</td>
-                <td class="text-end text-muted">${fmt(d.total_cost)} ر.ي</td>
+                <td class="text-end text-muted" dir="ltr">${fmt(d.unit_cost)}</td>
+                <td class="text-end text-muted" dir="ltr">${fmt(d.total_cost)} ر.ي</td>
                 <td class="text-center">${badge}</td>
             `;
             tbody.appendChild(tr);

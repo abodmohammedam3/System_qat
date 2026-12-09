@@ -3,15 +3,15 @@
         <table class="table table-hover align-middle mb-0" id="jeTable">
             <thead class="table-light">
                 <tr>
-                    <th width="50">#</th>
-                    <th width="100">رقم القيد</th>
-                    <th width="110">التاريخ</th>
+                    <th width="50" class="text-center">#</th>
+                    <th width="105" class="text-center">رقم القيد</th>
+                    <th width="115" class="text-center">التاريخ</th>
                     <th width="140">نوع المستند</th>
                     <th width="130">رقم المستند</th>
                     <th>البيان</th>
-                    <th width="130">مدين</th>
-                    <th width="130">دائن</th>
-                    <th width="80">تفاصيل</th>
+                    <th width="130" class="text-end">مدين</th>
+                    <th width="130" class="text-end">دائن</th>
+                    <th width="80" class="text-center">تفاصيل</th>
                 </tr>
             </thead>
             <tbody id="jeTableBody">
@@ -33,18 +33,19 @@
 {{-- ═══════════════════════════════════════════════════════ --}}
 <template id="jeRowTemplate">
     <tr>
-        <td class="je-row-index"></td>
-        <td class="je-row-no fw-bold text-primary"></td>
-        <td class="je-row-date"></td>
+        <td class="je-row-index text-center"></td>
+        <td class="je-row-no fw-bold text-primary text-center"></td>
+        <td class="je-row-date text-center"></td>
         <td class="je-row-doc-type"></td>
         <td class="je-row-doc-number"></td>
         <td class="je-row-desc"></td>
-        <td class="je-row-debit text-end"></td>
-        <td class="je-row-credit text-end"></td>
+        <td class="je-row-debit text-end" dir="ltr"></td>
+        <td class="je-row-credit text-end" dir="ltr"></td>
         <td class="text-center">
             <button type="button"
                     class="btn btn-sm btn-outline-primary je-btn-show"
-                    title="عرض التفاصيل">
+                    title="عرض التفاصيل"
+                    aria-label="عرض تفاصيل القيد">
                 <i class="bi bi-eye"></i>
             </button>
         </td>
@@ -60,7 +61,7 @@
 </template>
 
 <template id="jePaginationListTemplate">
-    <nav>
+    <nav aria-label="ترقيم القيود اليومية">
         <ul class="pagination pagination-sm mb-0 pg-list"></ul>
     </nav>
 </template>

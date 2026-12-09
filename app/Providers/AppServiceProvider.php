@@ -83,6 +83,9 @@ class AppServiceProvider extends ServiceProvider
         Gate::define('manage-backup', fn (User $user) => $user->isAdmin());
         Gate::define('manage-settings', fn (User $user) => $user->isAdmin() || ($user->roleRecord?->slug ?? $user->role) === User::ROLE_ACCOUNTANT);
 
+        // تصدير البيانات الأساسية: المدير والمحاسب فقط — "مشاهد" للعرض والطباعة فقط.
+        Gate::define('export-data', fn (User $user) => $user->isAdmin() || ($user->roleRecord?->slug ?? $user->role) === User::ROLE_ACCOUNTANT);
+
         // صلاحيات الموديولات من خريطة config/permissions.php
         $modulePermissions = collect(config('permissions', []))
             ->filter(fn ($value) => is_array($value))

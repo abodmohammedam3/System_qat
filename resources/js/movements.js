@@ -1155,10 +1155,11 @@ async function reverseSorting(documentNumber) {
 
     const ok = await movementConfirm(
         `سيتم عكس عملية الفرز ${documentNumber}.\n\n` +
-        `سيتم:\n` +
-        `• إنشاء حركات معكوسة (REV-SORT)\n` +
-        `• حذف الحركات الأصلية (SORT)\n` +
-        `• إعادة الكمية الأصلية للمخزون\n\n` +
+        `ما يحدث:\n` +
+        `• إخراج الكمية المتبقية فقط من الوحدات الناتجة\n` +
+        `• إرجاع ما يقابلها إلى وحدة المصدر ودفعتها الأصلية\n` +
+        `• الكميات المباعة/المستهلكة لا تُعاد ولا تُلغى فواتيرها\n` +
+        `• الحركات الأصلية تبقى محفوظة كسجل (لا حذف)\n\n` +
         `متابعة؟`,
         { title: 'عكس الفرز', okText: 'عكس الفرز', cancelText: 'إلغاء', danger: true }
     );
@@ -1356,9 +1357,11 @@ async function loadStockBalances() {
     }
 
     try {
+        // العرض العام مجمّع: صف واحد لكل (صنف/مخزن/وحدة) مع تفاصيل الدفعات.
+        // العرض المفلتر بفاتورة يبقى بصفوف الدفعات للمتابعة التفصيلية.
         const url = balancesInvoiceFilter
             ? `/operation/movements/helpers/stock-balances?purchase_invoice_id=${balancesInvoiceFilter}`
-            : '/operation/movements/helpers/stock-balances';
+            : '/operation/movements/helpers/stock-balances?group=1';
 
         const res = await apiGet(url);
         stockBalancesCache = Array.isArray(res.data) ? res.data : [];
@@ -1456,8 +1459,12 @@ function renderStockBalances(rows) {
         tr.appendChild(tdWh);
 
         const tdSup = document.createElement('td');
-        tdSup.textContent = row.supplier_name || 'توريد عام';
-        if (!row.supplier_account_id) tdSup.className = 'text-muted';
+        const mixedSuppliers = Number(row.supplier_count || 1) > 1;
+        tdSup.textContent = mixedSuppliers
+            ? `متعدد (${row.supplier_count})`
+            : (row.supplier_name || 'توريد عام');
+        if (mixedSuppliers) tdSup.title = 'الصف يجمع دفعات من أكثر من مورد — اختر فاتورة لمتابعة الدفعات';
+        if (!row.supplier_account_id && !mixedSuppliers) tdSup.className = 'text-muted';
         tr.appendChild(tdSup);
 
         const tdUnit = document.createElement('td');
@@ -1553,20 +1560,28 @@ function renderStockBalances(rows) {
         const isSortedRow = isSortedBalanceRow(row, sortDocNumber);
 
         if (isSortedRow) {
-            const btnReverse = document.createElement('button');
-            btnReverse.type = 'button';
-            btnReverse.className = 'btn btn-outline-warning btn-action';
-            btnReverse.innerHTML = '<i class="bi bi-arrow-counterclockwise"></i> عكس';
+            // الصف المجمّع قد يجمع أكثر من مستند فرز — زر عكس لكل مستند.
+            const sortDocs = Array.isArray(row.sort_documents)
+                ? row.sort_documents.filter(Boolean)
+                : [];
+            const docsToReverse = sortDocs.length ? sortDocs : [sortDocNumber];
 
-            if (sortDocNumber) {
-                btnReverse.title = `عكس فرز ${sortDocNumber}`;
-                btnReverse.addEventListener('click', () => reverseSorting(sortDocNumber));
-            } else {
-                btnReverse.title = 'رقم مستند الفرز غير متوفر لهذا الصف';
-                btnReverse.disabled = true;
-            }
+            docsToReverse.forEach(doc => {
+                const btnReverse = document.createElement('button');
+                btnReverse.type = 'button';
+                btnReverse.className = 'btn btn-outline-warning btn-action';
+                btnReverse.innerHTML = '<i class="bi bi-arrow-counterclockwise"></i> عكس';
 
-            actionsWrap.appendChild(btnReverse);
+                if (doc) {
+                    btnReverse.title = `عكس فرز ${doc}`;
+                    btnReverse.addEventListener('click', () => reverseSorting(doc));
+                } else {
+                    btnReverse.title = 'رقم مستند الفرز غير متوفر لهذا الصف';
+                    btnReverse.disabled = true;
+                }
+
+                actionsWrap.appendChild(btnReverse);
+            });
         }
 
         tdActions.appendChild(actionsWrap);
@@ -1752,68 +1767,288 @@ async function deleteItemFromPricingModal() {
    الفرز من الأرصدة
    ========================================================================= */
 
-function sortingUnitFactor(fromUnit, toUnit) {
-    if (!fromUnit || !toUnit) return null;
-    if ((fromUnit.unit_type || '') === 'weight' && (toUnit.unit_type || '') === 'weight') {
-        const gf = parseFloat(fromUnit.conversion_factor);
-        const gt = parseFloat(toUnit.conversion_factor);
-        if (gf > 0 && gt > 0) return gf / gt;
+/* =========================================================================
+   الفرز من الأرصدة — تحويل بين أي وحدتين مع مقدار وحدة يحدده المستخدم
+   ملاحظة: الحساب هنا للعرض والتفاعل فقط. الخادم (InventoryService)
+   يعيد الحساب والتحقق وينفذ الحركات، وهو المرجع النهائي للمخزون.
+   ========================================================================= */
+
+const SORTING_EPSILON = 1e-6;
+
+let sortingSourceMeta = null;          // بيانات رصيد الصف الأصلي (وحدة/كمية/تكلفة)
+let sortingSourceAvailability = null;  // رصيد وحدة مصدر بديلة بعد جلبها من الخادم
+
+function sortingRound(value, decimals = 6) {
+    const factor = Math.pow(10, decimals);
+    return Math.round((Number(value) || 0) * factor) / factor;
+}
+
+function sortingUnitById(unitId) {
+    return (cache.units || []).find(u => String(u.UnitID) === String(unitId)) || null;
+}
+
+function sortingUnitType(unit) {
+    return (unit && unit.unit_type) || 'unclassified';
+}
+
+/** الوحدات القابلة للتحويل: وزن بمعامل صحيح، أو عدّ (النشطة فقط) */
+function sortingUnits() {
+    return (cache.units || []).filter(u => {
+        const active = u.is_active === undefined || u.is_active === true || parseInt(u.is_active, 10) === 1;
+        if (!active) return false;
+
+        const t = sortingUnitType(u);
+        if (t === 'counting') return true;
+        if (t === 'weight') return parseFloat(u.conversion_factor) > 0;
+        return false;
+    });
+}
+
+/**
+ * قائمة الوحدات الكاملة — الكاش العام يُحمّل الصفحة الأولى فقط،
+ * فنطلب القائمة الكاملة عند فتح نافذة الفرز حتى لا تغيب وحدات.
+ */
+async function ensureSortingUnitsLoaded() {
+    try {
+        const res = await apiGet('/setting/inventory/units/list?full=1');
+        const list = unwrap(res);
+
+        if (list.length) {
+            const byId = new Map((cache.units || []).map(u => [String(u.UnitID), u]));
+            list.forEach(u => byId.set(String(u.UnitID), u));
+            cache.units = Array.from(byId.values());
+        }
+    } catch (e) {
+        console.warn('[sorting] تعذر تحميل قائمة الوحدات الكاملة', e);
+    }
+}
+
+/** جرامات الوحدة الواحدة (وحدة وزن = معامل التحويل، وحدة عدّ = المقدار المدخل) */
+function sortingGramsPerUnit(unit, pieceWeightGrams) {
+    if (!unit) return null;
+    const t = sortingUnitType(unit);
+    if (t === 'weight') {
+        const f = parseFloat(unit.conversion_factor);
+        return f > 0 ? f : null;
+    }
+    if (t === 'counting') {
+        return pieceWeightGrams > 0 ? pieceWeightGrams : null;
     }
     return null;
 }
 
-function applySortingUnitConversion() {
-    const fromSel = document.getElementById('sortingFromUnit');
-    const toSel = document.getElementById('sortingToUnit');
-    const inQtyEl = document.getElementById('sortingInputQty');
-    const outEl = document.getElementById('sortingOutputQty');
-    if (!fromSel || !toSel || !inQtyEl || !outEl) return;
+function readSortingPieceWeightGrams() {
+    const valueEl = document.getElementById('sortingPieceWeight');
+    const unitEl = document.getElementById('sortingPieceWeightUnit');
+    if (!valueEl) return 0;
 
-    const fromUnit = (cache.units || []).find(u => String(u.UnitID) === String(fromSel.value));
-    const toUnit = (cache.units || []).find(u => String(u.UnitID) === String(toSel.value));
-    const factor = sortingUnitFactor(fromUnit, toUnit);
+    const value = parseFloat(valueEl.value);
+    if (!(value > 0)) return 0;
 
-    const inQty = parseFloat(inQtyEl.value) || 0;
-    if (factor && inQty > 0 && outEl.dataset.userEdited !== '1') {
-        const converted = inQty * factor;
-        outEl.value = String(Math.round(converted * 1000) / 1000);
+    const unit = unitEl ? sortingUnitById(unitEl.value) : null;
+    const factor = unit && sortingUnitType(unit) === 'weight' ? parseFloat(unit.conversion_factor) : 1;
+
+    return sortingRound(value * (factor > 0 ? factor : 1), 9);
+}
+
+/** هل التحويل الحالي يحتاج مقدار الوحدة (وجود وحدة عدّ)؟ */
+function sortingNeedsPieceWeight() {
+    const fromUnit = sortingUnitById(document.getElementById('sortingFromUnit')?.value);
+    const toUnit = sortingUnitById(document.getElementById('sortingToUnit')?.value);
+
+    return sortingUnitType(fromUnit) === 'counting' || sortingUnitType(toUnit) === 'counting';
+}
+
+/**
+ * خطة الفرز — نفس معادلة الخادم:
+ * الجرام وحدة أساسية موحدة؛ الناتج العدّي وحدات كاملة فقط؛
+ * الفائض يبقى في وحدة المصدر ولا يفقد أي كمية.
+ */
+function computeSortingPlan() {
+    const qtyEl = document.getElementById('sortingInputQty');
+    const fromUnit = sortingUnitById(document.getElementById('sortingFromUnit')?.value);
+    const toUnit = sortingUnitById(document.getElementById('sortingToUnit')?.value);
+    const inputQty = sortingRound(parseFloat(qtyEl?.value) || 0, 6);
+    const pieceGrams = readSortingPieceWeightGrams();
+
+    const plan = {
+        valid: false,
+        message: '',
+        inputQty,
+        sourceGrams: 0,
+        outputQty: 0,
+        usedQty: 0,
+        remainingQty: 0,
+        remainingGrams: 0,
+        unitGrams: 0,
+        discrete: sortingUnitType(toUnit) === 'counting',
+        inputUnit: fromUnit,
+        outputUnit: toUnit,
+    };
+
+    if (!fromUnit || !toUnit) {
+        plan.message = 'يجب تحديد وحدة المصدر ووحدة الناتج';
+        return plan;
     }
+
+    if (String(fromUnit.UnitID) === String(toUnit.UnitID)) {
+        plan.message = 'وحدة المصدر ووحدة الناتج يجب أن تكونا مختلفتين';
+        return plan;
+    }
+
+    if (sortingUnitType(fromUnit) === 'counting' && plan.discrete) {
+        plan.message = 'لا يمكن التحويل بين وحدتي عدّ — إحدى الوحدتين يجب أن تكون وحدة وزن';
+        return plan;
+    }
+
+    const inputGrams = sortingGramsPerUnit(fromUnit, pieceGrams);
+    const outputGrams = sortingGramsPerUnit(toUnit, pieceGrams);
+
+    if (inputGrams === null || outputGrams === null) {
+        plan.message = 'أدخل مقدار الوحدة الناتجة (وزن الوحدة الواحدة) للتحويل بين وحدة وزن ووحدة عدّ';
+        return plan;
+    }
+
+    if (inputQty <= 0) {
+        plan.message = 'أدخل كمية المصدر المراد فرزها';
+        return plan;
+    }
+
+    plan.sourceGrams = sortingRound(inputQty * inputGrams, 9);
+    plan.unitGrams = outputGrams;
+
+    const rawOutput = plan.sourceGrams / outputGrams;
+    const outputQty = plan.discrete ? Math.floor(rawOutput + 1e-9) : sortingRound(rawOutput, 6);
+
+    if (!(outputQty > 0)) {
+        plan.message = 'الكمية المدخلة لا تكفي لإنتاج وحدة كاملة من الوحدة الناتجة';
+        return plan;
+    }
+
+    const usedGrams = sortingRound(outputQty * outputGrams, 9);
+
+    plan.outputQty = outputQty;
+    plan.usedQty = sortingRound(usedGrams / inputGrams, 6);
+    plan.remainingGrams = Math.max(0, sortingRound(plan.sourceGrams - usedGrams, 9));
+    plan.remainingQty = sortingRound(plan.remainingGrams / inputGrams, 6);
+
+    if (plan.usedQty > plan.inputQty + SORTING_EPSILON) {
+        plan.message = 'الكمية الناتجة أكبر من كمية المصدر';
+        return plan;
+    }
+
+    plan.valid = true;
+    return plan;
+}
+
+/** رصيد وحدة المصدر المختارة حاليًا (الصف نفسه أو وحدة بديلة جُلبت من الخادم) */
+function sortingCurrentAvailability() {
+    const fromSel = document.getElementById('sortingFromUnit');
+    const unitId = fromSel ? String(fromSel.value) : null;
+
+    if (sortingSourceAvailability && String(sortingSourceAvailability.unitId) === unitId) {
+        return sortingSourceAvailability;
+    }
+
+    return {
+        unitId: sortingSourceMeta ? String(sortingSourceMeta.unitId) : null,
+        quantity: sortingSourceMeta ? sortingSourceMeta.quantity : 0,
+        unitName: sortingSourceMeta ? sortingSourceMeta.unitName : '',
+        unitCost: sortingSourceMeta ? sortingSourceMeta.unitCost : 0,
+    };
+}
+
+/** عند تغيير وحدة المصدر: تحديث الرصيد والتكلفة المعروضين */
+async function refreshSortingSourceAvailability() {
+    if (!activeSortingBalance) return;
+
+    const fromSel = document.getElementById('sortingFromUnit');
+    if (!fromSel) return;
+
+    const unitId = String(fromSel.value);
+    const isRowUnit = sortingSourceMeta && unitId === String(sortingSourceMeta.unitId);
+
+    if (isRowUnit) {
+        sortingSourceAvailability = null;
+        document.getElementById('sortingAvailable').textContent = formatMoney(sortingSourceMeta.quantity);
+        document.getElementById('sortingAvailableUnit').textContent = sortingSourceMeta.unitName || '';
+        document.getElementById('sortingUnitCost').textContent = formatMoney(sortingSourceMeta.unitCost);
+        calculateSortingFromBalance();
+        return;
+    }
+
+    try {
+        const params = new URLSearchParams({
+            item_id: activeSortingBalance.item_id,
+            warehouse_id: activeSortingBalance.warehouse_id,
+            unit_id: unitId,
+        });
+        if (activeSortingBalance.type_id) params.set('type_id', activeSortingBalance.type_id);
+
+        const res = await apiGet(`/operation/movements/helpers/stock-pricing?${params.toString()}`);
+        const data = res.data || {};
+
+        sortingSourceAvailability = {
+            unitId,
+            quantity: Number(data.quantity) || 0,
+            unitName: data.unit_name || '',
+            unitCost: Number(data.cost) || 0,
+        };
+
+        document.getElementById('sortingAvailable').textContent = formatMoney(sortingSourceAvailability.quantity);
+        document.getElementById('sortingAvailableUnit').textContent = sortingSourceAvailability.unitName || '';
+        document.getElementById('sortingUnitCost').textContent = formatMoney(sortingSourceAvailability.unitCost);
+    } catch (e) {
+        sortingSourceAvailability = null;
+        notify('تعذر جلب رصيد وحدة المصدر المختارة: ' + e.message, 'warning');
+    }
+
     calculateSortingFromBalance();
+}
+
+function updateSortingPieceWeightVisibility() {
+    const wrap = document.getElementById('sortingPieceWeightWrap');
+    if (!wrap) return;
+    wrap.classList.toggle('d-none', !sortingNeedsPieceWeight());
 }
 
 function populateSortingUnitSelects(rowData) {
     const fromSel = document.getElementById('sortingFromUnit');
     const toSel = document.getElementById('sortingToUnit');
+    const pieceUnitSel = document.getElementById('sortingPieceWeightUnit');
     if (!fromSel || !toSel) return;
 
-    const units = cache.units || [];
-    const classifiedUnits = units.filter(u => (u.unit_type || 'unclassified') !== 'unclassified');
-    const toUnits = classifiedUnits.length ? classifiedUnits : units;
+    const units = sortingUnits();
+    const weightUnits = units.filter(u => sortingUnitType(u) === 'weight');
 
-    fromSel.replaceChildren();
-    toSel.replaceChildren();
+    const fill = (sel, list) => {
+        sel.replaceChildren();
+        list.forEach(u => {
+            const opt = document.createElement('option');
+            opt.value = u.UnitID;
+            opt.textContent = `${u.UnitName ?? ''}${sortingUnitType(u) === 'counting' ? ' (عدّ)' : ''}`;
+            sel.appendChild(opt);
+        });
+    };
 
-    units.forEach(u => {
-        const optFrom = document.createElement('option');
-        optFrom.value = u.UnitID;
-        optFrom.textContent = u.UnitName ?? '';
-        fromSel.appendChild(optFrom);
-    });
+    fill(fromSel, units);
+    fill(toSel, units);
+    if (pieceUnitSel) fill(pieceUnitSel, weightUnits);
 
-    toUnits.forEach(u => {
-        const optTo = document.createElement('option');
-        optTo.value = u.UnitID;
-        optTo.textContent = u.UnitName ?? '';
-        toSel.appendChild(optTo);
-    });
+    // وحدة المقدار الافتراضية: الجرام (معامل 1) وإلا أصغر وحدة وزن
+    if (pieceUnitSel && weightUnits.length) {
+        const gram = weightUnits.find(u => Math.abs(parseFloat(u.conversion_factor) - 1) < 1e-9);
+        const chosen = gram || weightUnits
+            .slice()
+            .sort((a, b) => parseFloat(a.conversion_factor) - parseFloat(b.conversion_factor))[0];
+        if (chosen) pieceUnitSel.value = chosen.UnitID;
+    }
 
     const rowUnitId = rowData.unit_id != null ? String(rowData.unit_id) : '';
     if (rowUnitId && units.some(u => String(u.UnitID) === rowUnitId)) {
         fromSel.value = rowUnitId;
-        fromSel.disabled = true;
     } else if (units.length) {
         fromSel.value = units[0].UnitID;
-        fromSel.disabled = false;
     }
 
     const pieceUnit = findDefaultPieceUnit();
@@ -1821,23 +2056,40 @@ function populateSortingUnitSelects(rowData) {
     if (pieceUnit && String(pieceUnit.UnitID) !== fromId) {
         toSel.value = pieceUnit.UnitID;
     } else {
-        const alternative = toUnits.find(u => String(u.UnitID) !== fromId);
+        const alternative = units.find(u => String(u.UnitID) !== fromId);
         if (alternative) toSel.value = alternative.UnitID;
     }
 
-    const ensureDifferent = (changedSel, otherSel) => {
-        if (changedSel.value && changedSel.value === otherSel.value) {
-            const alternative = units.find(u => String(u.UnitID) !== String(changedSel.value));
-            if (alternative) otherSel.value = alternative.UnitID;
+    const onUnitChanged = () => {
+        if (fromSel.value === toSel.value) {
+            const alternative = units.find(u => String(u.UnitID) !== String(fromSel.value));
+            if (alternative) toSel.value = alternative.UnitID;
         }
+        refreshSortingSourceAvailability();
+        updateSortingPieceWeightVisibility();
     };
 
-    fromSel.onchange = () => { ensureDifferent(fromSel, toSel); applySortingUnitConversion(); };
-    toSel.onchange = () => { ensureDifferent(toSel, fromSel); applySortingUnitConversion(); };
+    fromSel.onchange = onUnitChanged;
+    toSel.onchange = onUnitChanged;
+    if (pieceUnitSel) pieceUnitSel.onchange = () => calculateSortingFromBalance();
+
+    const pieceInput = document.getElementById('sortingPieceWeight');
+    if (pieceInput) pieceInput.oninput = () => calculateSortingFromBalance();
+
+    updateSortingPieceWeightVisibility();
 }
 
-function openSortingFromBalance(rowData) {
+async function openSortingFromBalance(rowData) {
+    await ensureSortingUnitsLoaded();
+
     activeSortingBalance = rowData;
+    sortingSourceAvailability = null;
+    sortingSourceMeta = {
+        unitId: rowData.unit_id != null ? String(rowData.unit_id) : null,
+        quantity: Number(rowData.quantity) || 0,
+        unitName: rowData.unit_name || '',
+        unitCost: Number(rowData.unit_cost) || 0,
+    };
 
     document.getElementById('sortingItemName').textContent = rowData.item_name || '—';
     document.getElementById('sortingTypeName').textContent = rowData.type_name || '—';
@@ -1856,13 +2108,13 @@ function openSortingFromBalance(rowData) {
     populateSortingUnitSelects(rowData);
 
     const inQtyEl = document.getElementById('sortingInputQty');
-    const outQtyEl = document.getElementById('sortingOutputQty');
+    const pieceInput = document.getElementById('sortingPieceWeight');
     const saleEl = document.getElementById('sortingSalePrice');
     const minEl = document.getElementById('sortingMinPrice');
     const maxEl = document.getElementById('sortingMaxPrice');
 
     inQtyEl.value = rowData.quantity;
-    outQtyEl.value = '';
+    if (pieceInput) pieceInput.value = '';
     saleEl.value = '';
     minEl.value = '';
     maxEl.value = '';
@@ -1870,50 +2122,85 @@ function openSortingFromBalance(rowData) {
     delete saleEl.dataset.userEdited;
     delete minEl.dataset.userEdited;
     delete maxEl.dataset.userEdited;
-    delete outQtyEl.dataset.userEdited;
 
-    applySortingUnitConversion();
-
-    if (!saleEl.dataset.listenerAttached) {
-        saleEl.addEventListener('input', () => saleEl.dataset.userEdited = '1');
-        minEl.addEventListener('input', () => minEl.dataset.userEdited = '1');
-        maxEl.addEventListener('input', () => maxEl.dataset.userEdited = '1');
-
+    if (!inQtyEl.dataset.bound) {
         const clearEditedFlags = () => {
             delete saleEl.dataset.userEdited;
             delete minEl.dataset.userEdited;
             delete maxEl.dataset.userEdited;
-            delete outQtyEl.dataset.userEdited;
         };
 
-        inQtyEl.addEventListener('input', () => { clearEditedFlags(); applySortingUnitConversion(); });
-        outQtyEl.addEventListener('input', () => { outQtyEl.dataset.userEdited = '1'; calculateSortingFromBalance(); });
+        inQtyEl.addEventListener('input', () => { clearEditedFlags(); calculateSortingFromBalance(); });
+        [saleEl, minEl, maxEl].forEach(el => el.addEventListener('input', () => { el.dataset.userEdited = '1'; }));
 
-        saleEl.dataset.listenerAttached = '1';
+        inQtyEl.dataset.bound = '1';
     }
 
-    document.getElementById('sortingResultUnitCost').textContent = '0.00';
-    document.getElementById('sortingResultTotal').textContent = '0.00';
+    calculateSortingFromBalance();
 
     sortingFromBalanceModalInstance?.show();
 
-    setTimeout(() => outQtyEl?.focus(), 400);
+    setTimeout(() => {
+        if (sortingNeedsPieceWeight() && pieceInput) pieceInput.focus();
+        else inQtyEl?.focus();
+    }, 400);
 }
 
 function calculateSortingFromBalance() {
-    const saleInput = document.getElementById('sortingSalePrice');
-    const minInput = document.getElementById('sortingMinPrice');
-    const maxInput = document.getElementById('sortingMaxPrice');
+    if (!activeSortingBalance) return;
+
+    const plan = computeSortingPlan();
+    const avail = sortingCurrentAvailability();
+
+    const outputEl = document.getElementById('sortingOutputQty');
+    const usedEl = document.getElementById('sortingUsedSource');
+    const remainingEl = document.getElementById('sortingRemainingSource');
+    const usedUnitEl = document.getElementById('sortingUsedUnitLabel');
+    const remainingUnitEl = document.getElementById('sortingRemainingUnitLabel');
+    const remainingHintEl = document.getElementById('sortingRemainingHint');
+    const noticeEl = document.getElementById('sortingCalcNotice');
     const resultUnitCostEl = document.getElementById('sortingResultUnitCost');
     const resultTotalEl = document.getElementById('sortingResultTotal');
 
-    if (!activeSortingBalance) return;
+    const inputUnitName = plan.inputUnit?.UnitName || '';
+    const outputUnitName = plan.outputUnit?.UnitName || '';
 
-    const inputQty = parseFloat(document.getElementById('sortingInputQty').value) || 0;
-    const outputQty = parseFloat(document.getElementById('sortingOutputQty').value) || 0;
-    const kgCost = parseFloat(activeSortingBalance.unit_cost) || 0;
+    if (outputEl) {
+        outputEl.value = plan.valid ? `${plan.outputQty} ${outputUnitName}`.trim() : '';
+    }
+    if (usedEl) usedEl.textContent = plan.valid ? sortingRound(plan.usedQty, 6) : '0';
+    if (remainingEl) remainingEl.textContent = plan.valid ? sortingRound(plan.remainingQty, 6) : '0';
+    if (usedUnitEl) usedUnitEl.textContent = inputUnitName;
+    if (remainingUnitEl) remainingUnitEl.textContent = inputUnitName;
 
-    if (inputQty <= 0 || outputQty <= 0 || kgCost <= 0) {
+    if (remainingHintEl) {
+        remainingHintEl.textContent = plan.valid && plan.remainingGrams > 0
+            ? `المتبقي يعادل ${formatMoney(plan.remainingGrams)} جرام ويبقى في ${inputUnitName || 'وحدة المصدر'}`
+            : '';
+    }
+
+    let notice = '';
+    if (!plan.valid) {
+        notice = plan.message;
+    } else if (plan.inputQty > avail.quantity + SORTING_EPSILON) {
+        notice = `الكمية المطلوبة (${formatMoney(plan.inputQty)}) تتجاوز المتاح (${formatMoney(avail.quantity)} ${avail.unitName || ''})`;
+    } else if (plan.remainingGrams > 0) {
+        notice = `تنبيه: ${formatMoney(plan.remainingGrams)} جرام لا تكفي لإنتاج وحدة كاملة، وتبقى في ${inputUnitName || 'وحدة المصدر'}.`;
+    }
+
+    if (noticeEl) {
+        noticeEl.textContent = notice;
+        noticeEl.classList.remove('alert-warning', 'alert-danger');
+        noticeEl.classList.add(plan.valid ? 'alert-warning' : 'alert-danger');
+        noticeEl.classList.toggle('d-none', !notice);
+    }
+
+    const saleInput = document.getElementById('sortingSalePrice');
+    const minInput = document.getElementById('sortingMinPrice');
+    const maxInput = document.getElementById('sortingMaxPrice');
+
+    if (!plan.valid || plan.usedQty <= 0 || plan.outputQty <= 0 || avail.unitCost <= 0
+        || plan.inputQty > avail.quantity + SORTING_EPSILON) {
         resultUnitCostEl.textContent = '0.00';
         resultTotalEl.textContent = '0.00';
 
@@ -1924,8 +2211,8 @@ function calculateSortingFromBalance() {
         return;
     }
 
-    const totalCost = inputQty * kgCost;
-    const unitCost = totalCost / outputQty;
+    const totalCost = plan.usedQty * avail.unitCost;
+    const unitCost = totalCost / plan.outputQty;
 
     resultUnitCostEl.textContent = formatMoney(unitCost);
     resultTotalEl.textContent = formatMoney(totalCost);
@@ -1938,32 +2225,32 @@ function calculateSortingFromBalance() {
 async function saveSortingFromBalance() {
     if (!activeSortingBalance) return;
 
-    const inputQty = parseFloat(document.getElementById('sortingInputQty').value) || 0;
-    const outputQty = parseFloat(document.getElementById('sortingOutputQty').value) || 0;
+    const plan = computeSortingPlan();
+    if (!plan.valid) {
+        notify(plan.message || 'بيانات الفرز غير مكتملة', 'warning');
+        return;
+    }
 
-    if (inputQty <= 0) { notify('الكمية المصدر يجب أن تكون أكبر من صفر', 'warning'); return; }
-    if (outputQty <= 0) { notify('الكمية الناتجة يجب أن تكون أكبر من صفر', 'warning'); return; }
+    const avail = sortingCurrentAvailability();
+
+    if (plan.inputQty > avail.quantity + SORTING_EPSILON) {
+        notify(`الكمية المتاحة (${formatMoney(avail.quantity)} ${avail.unitName || ''}) أقل من المطلوب (${formatMoney(plan.inputQty)})`, 'warning');
+        return;
+    }
 
     const fromSel = document.getElementById('sortingFromUnit');
     const toSel = document.getElementById('sortingToUnit');
-    const fromUnitId = fromSel ? parseInt(fromSel.value) : activeSortingBalance.unit_id;
-    const toUnitId = toSel ? parseInt(toSel.value) : null;
+    const fromUnitId = fromSel ? parseInt(fromSel.value, 10) : activeSortingBalance.unit_id;
+    const toUnitId = toSel ? parseInt(toSel.value, 10) : null;
 
     if (!fromUnitId || !toUnitId) { notify('يجب تحديد وحدة المصدر ووحدة الناتج', 'warning'); return; }
     if (fromUnitId === toUnitId) { notify('وحدة المصدر ووحدة الناتج يجب أن تكونا مختلفتين', 'warning'); return; }
 
-    const batchIdToUse = activeSortingBalance.batch_id || null;
+    // الدفعة تُستخدم فقط عندما تكون وحدة المصدر هي وحدة رصيد الصف نفسه
+    const isRowUnit = sortingSourceMeta && String(fromUnitId) === String(sortingSourceMeta.unitId);
+    const batchIdToUse = isRowUnit ? (activeSortingBalance.batch_id || null) : null;
 
-    if (!batchIdToUse) {
-        const rowUnitId = activeSortingBalance.unit_id != null ? parseInt(activeSortingBalance.unit_id) : null;
-        if (fromUnitId === rowUnitId && inputQty > Number(activeSortingBalance.quantity)) {
-            notify(`الكمية المتاحة (${formatMoney(activeSortingBalance.quantity)}) أقل من المطلوب`, 'warning');
-            return;
-        }
-    }
-
-    const kgCost = parseFloat(activeSortingBalance.unit_cost) || 0;
-    const unitCost = (inputQty * kgCost) / outputQty;
+    const unitCost = (plan.usedQty * avail.unitCost) / plan.outputQty;
     const salePrice = parseFloat(document.getElementById('sortingSalePrice').value) || 0;
 
     if (salePrice > 0 && unitCost > 0 && salePrice < unitCost) {
@@ -1975,14 +2262,19 @@ async function saveSortingFromBalance() {
         if (!confirmed) return;
     }
 
+    const pieceUnitEl = document.getElementById('sortingPieceWeightUnit');
+    const pieceValue = parseFloat(document.getElementById('sortingPieceWeight').value) || 0;
+    const needsPiece = sortingNeedsPieceWeight();
+
     const payload = {
         item_id: activeSortingBalance.item_id,
         type_id: activeSortingBalance.type_id,
         warehouse_id: activeSortingBalance.warehouse_id,
         input_unit_id: fromUnitId,
         output_unit_id: toUnitId,
-        input_quantity: inputQty,
-        output_quantity: outputQty,
+        input_quantity: plan.inputQty,
+        piece_weight: needsPiece && pieceValue > 0 ? pieceValue : null,
+        piece_weight_unit_id: needsPiece && pieceValue > 0 && pieceUnitEl ? parseInt(pieceUnitEl.value, 10) : null,
         code: activeSortingBalance.code || null,
         supplier_account_id: activeSortingBalance.supplier_account_id || null,
         sale_price: parseFloat(document.getElementById('sortingSalePrice').value) || null,
@@ -1995,9 +2287,15 @@ async function saveSortingFromBalance() {
     if (btn) btn.disabled = true;
 
     try {
-        await apiSend('/operation/movements/sort', 'POST', payload);
+        const res = await apiSend('/operation/movements/sort', 'POST', payload);
+        const data = res.data || {};
 
-        notify('تم الفرز بنجاح', 'success');
+        let message = `تم الفرز بنجاح — المستند ${data.document_number || ''}`;
+        if (Number(data.remaining_source_quantity) > 0) {
+            message += ` | المتبقي في المصدر: ${formatMoney(data.remaining_source_quantity)}`;
+        }
+
+        notify(message, 'success');
         sortingFromBalanceModalInstance?.hide();
 
         stockBalancesPricingStale = true;

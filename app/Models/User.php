@@ -39,6 +39,7 @@ class User extends Authenticatable
         'email',
         'password',
         'role',
+        'role_id',
         'is_active',
         'must_change_password',
         'last_login_at',
@@ -55,6 +56,7 @@ class User extends Authenticatable
             'email_verified_at' => 'datetime',
             'password'          => 'hashed',
             'is_active'         => 'boolean',
+            'role_id'           => 'integer',
             'last_login_at'     => 'datetime',
         ];
     }

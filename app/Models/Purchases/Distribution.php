@@ -3,6 +3,8 @@
 namespace App\Models\Purchases;
 
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Support\Facades\Auth;
 
 class Distribution extends Model
 {
@@ -17,32 +19,37 @@ class Distribution extends Model
     public const STATUS_DRAFT    = 'draft';
     public const STATUS_INVOICED = 'invoiced';
 
-    public function details()
+    /** @return HasMany<DistributionDetail, $this> */
+    public function details(): HasMany
     {
         return $this->hasMany(DistributionDetail::class, 'distribution_id');
     }
 
-    /** سجل تتبع التوزيع (Audit Log) */
-    public function logs()
+    /** سجل تتبع التوزيع (Audit Log) @return HasMany<DistributionLog, $this> */
+    public function logs(): HasMany
     {
-        return $this->hasMany(DistributionLog::class, 'distribution_id');
+        return $this->hasMany(DistributionLog::class, 'distribution_id')->latest('id');
     }
 
     /**
      * تسجيل فعالية على التوزيع (Audit Log).
-     * @param string $action       created | updated | issued | deleted
-     * @param string|null $description وصف عربي
-     * @param array  $meta         بيانات إضافية (رقم الفاتورة، لقطة الصفوف...)
+     *
+     * @param  string                $action      created | updated | issued | partially_issued | deleted
+     * @param  string|null           $description وصف عربي
+     * @param  array<string, mixed>  $meta        بيانات إضافية (رقم الفاتورة، لقطة الصفوف...)
      */
     public function log(string $action, ?string $description = null, array $meta = []): DistributionLog
     {
-        return DistributionLog::create([
-            'distribution_id' => $this->id,
+        /** @var DistributionLog $entry */
+        $entry = DistributionLog::query()->create([
+            'distribution_id' => $this->getKey(),
             'action'          => $action,
             'description'     => $description,
-            'user_id'         => auth()->id(),
+            'user_id'         => Auth::id(),
             'meta'            => $meta ?: null,
         ]);
+
+        return $entry;
     }
 
     public function isDraft(): bool
@@ -68,9 +75,10 @@ class Distribution extends Model
 
         $seq = 1;
         if ($last !== null) {
-            if (ctype_digit((string) $last)) {
-                $seq = (int) $last + 1;
-            } elseif (preg_match('/(\d+)$/', (string) $last, $m)) {
+            $trimmed = trim((string) $last);
+            if ($trimmed !== '' && ctype_digit($trimmed)) {
+                $seq = (int) $trimmed + 1;
+            } elseif (preg_match('/(\d+)$/', $trimmed, $m)) {
                 $seq = (int) $m[1] + 1;
             }
         }

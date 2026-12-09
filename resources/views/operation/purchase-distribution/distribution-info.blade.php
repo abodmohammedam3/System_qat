@@ -7,8 +7,8 @@
                 </span>
                 <h6 class="mb-0 fw-semibold">الفواتير المضافة</h6>
             </div>
-            <button class="btn btn-sm btn-primary" id="btnAddInvoice">
-                <i class="bi bi-plus-lg"></i> إضافة فاتورة
+            <button type="button" class="btn btn-sm btn-primary" id="btnAddInvoice">
+                <i class="bi bi-plus-lg me-1"></i> إضافة فاتورة
             </button>
         </div>
 
@@ -24,16 +24,18 @@
     <div class="card-body pt-2">
         <div class="row g-3">
             <div class="col-md-3">
-                <label class="form-label small text-muted mb-1">
-                    <i class="bi bi-calendar-event"></i> تاريخ التوزيع
+                <label for="distributionDate" class="form-label small text-muted mb-1">
+                    <i class="bi bi-calendar-event me-1"></i> تاريخ التوزيع
                 </label>
                 <input type="date" class="form-control form-control-sm" id="distributionDate">
             </div>
             <div class="col-md-9">
-                <label class="form-label small text-muted mb-1">
-                    <i class="bi bi-chat-text"></i> ملاحظات
+                <label for="distributionNotes" class="form-label small text-muted mb-1">
+                    <i class="bi bi-chat-text me-1"></i> ملاحظات
                 </label>
-                <input type="text" class="form-control form-control-sm" id="distributionNotes"
+                <input type="text"
+                       class="form-control form-control-sm"
+                       id="distributionNotes"
                        placeholder="اختياري">
             </div>
         </div>

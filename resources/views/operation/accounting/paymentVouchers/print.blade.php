@@ -142,6 +142,7 @@
             border-radius: 6px;
             padding: 12px 18px;
             margin-bottom: 20px;
+            gap: 12px;
         }
 
         .voucher-info .info-item {
@@ -153,13 +154,33 @@
             font-size: 11px;
             color: #6c757d;
             display: block;
-            margin-bottom: 3px;
+            margin-bottom: 4px;
         }
 
         .voucher-info .info-item .value {
             font-size: 14px;
             font-weight: bold;
             color: #dc3545;
+        }
+
+        .status-badge {
+            display: inline-block;
+            padding: 3px 12px;
+            border-radius: 12px;
+            font-size: 12px;
+            font-weight: bold;
+        }
+
+        .status-posted {
+            background: #d1e7dd;
+            color: #0f5132;
+            border: 1px solid #a3cfbb;
+        }
+
+        .status-draft {
+            background: #fff3cd;
+            color: #664d03;
+            border: 1px solid #ffda6a;
         }
 
         /* ═══ الأطراف ═══ */
@@ -228,14 +249,6 @@
         .details-table .currency-cell {
             font-weight: bold;
             color: #dc3545;
-        }
-
-        .details-table .section-header {
-            background: #e9ecef;
-            color: #495057;
-            font-weight: bold;
-            text-align: right;
-            padding-right: 15px;
         }
 
         .details-table .balance-row {
@@ -349,8 +362,18 @@
                 box-shadow: none;
             }
 
-            .toolbar {
+            .toolbar,
+            .no-print {
                 display: none !important;
+            }
+
+            .status-posted,
+            .status-draft,
+            .amount-words-box,
+            .details-table th,
+            .details-table .balance-row.highlight {
+                -webkit-print-color-adjust: exact;
+                print-color-adjust: exact;
             }
         }
 
@@ -422,6 +445,15 @@
                 <span class="value">{{ $paymentMethodText }}</span>
             </div>
 
+            <div class="info-item">
+                <span class="label">حالة السند</span>
+                @if($voucher->isPosted())
+                    <span class="status-badge status-posted">مرحّل</span>
+                @else
+                    <span class="status-badge status-draft">مسودة</span>
+                @endif
+            </div>
+
         </div>
 
 
@@ -429,25 +461,32 @@
 
         <div class="parties">
 
+            @php
+                $beneficiaryParts = array_filter([
+                    $voucher->beneficiaryAccount?->accCode ?? null,
+                    $voucher->beneficiaryAccount?->accName ?? null,
+                ]);
+                $paymentParts = array_filter([
+                    $voucher->paymentAccount?->accCode ?? null,
+                    $voucher->paymentAccount?->accName ?? null,
+                ]);
+                $currencyParts = array_filter([
+                    $currencyCode !== '—' ? $currencyCode : null,
+                    $currencyName !== '—' ? $currencyName : null,
+                ]);
+            @endphp
+
             <div class="party-box">
                 <span class="party-label">الحساب المستفيد (مدين)</span>
                 <span class="party-value">
-                    {{ $voucher->beneficiaryAccount?->accCode ?? '' }}
-                    @if($voucher->beneficiaryAccount?->accCode && $voucher->beneficiaryAccount?->accName)
-                        -
-                    @endif
-                    {{ $voucher->beneficiaryAccount?->accName ?? '' }}
+                    {{ !empty($beneficiaryParts) ? implode(' - ', $beneficiaryParts) : '—' }}
                 </span>
             </div>
 
             <div class="party-box">
                 <span class="party-label">حساب الدفع (دائن)</span>
                 <span class="party-value">
-                    {{ $voucher->paymentAccount?->accCode ?? '' }}
-                    @if($voucher->paymentAccount?->accCode && $voucher->paymentAccount?->accName)
-                        -
-                    @endif
-                    {{ $voucher->paymentAccount?->accName ?? '' }}
+                    {{ !empty($paymentParts) ? implode(' - ', $paymentParts) : '—' }}
                 </span>
             </div>
 
@@ -478,11 +517,7 @@
                         {{ number_format((float) $voucher->amount, 2) }}
                     </td>
                     <td class="currency-cell">
-                        {{ $currencyCode }}
-                        @if($currencyCode !== '—' && $currencyName !== '—')
-                            -
-                        @endif
-                        {{ $currencyName }}
+                        {{ !empty($currencyParts) ? implode(' - ', $currencyParts) : '—' }}
                     </td>
                 </tr>
 

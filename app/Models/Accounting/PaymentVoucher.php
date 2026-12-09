@@ -4,6 +4,7 @@ namespace App\Models\Accounting;
 
 use App\Models\User;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 class PaymentVoucher extends Model
 {
@@ -36,46 +37,46 @@ class PaymentVoucher extends Model
     ];
 
     // ─── الثوابت ──────────────────────────────────────────────────
-    const PAYMENT_CASH = 2;
-    const PAYMENT_BANK = 3;
+    public const PAYMENT_CASH = 2;
+    public const PAYMENT_BANK = 3;
 
-    const DOC_TYPE_PAYMENT_CASH = 'payment_voucher_cash';
-    const DOC_TYPE_PAYMENT_BANK = 'payment_voucher_bank';
+    public const DOC_TYPE_PAYMENT_CASH = 'payment_voucher_cash';
+    public const DOC_TYPE_PAYMENT_BANK = 'payment_voucher_bank';
 
     // ─── العلاقات ─────────────────────────────────────────────────
-    public function beneficiaryAccount()
+    public function beneficiaryAccount(): BelongsTo
     {
         return $this->belongsTo(CharAccount::class, 'beneficiaryAccountID', 'accountID');
     }
 
-    public function paymentAccount()
+    public function paymentAccount(): BelongsTo
     {
         return $this->belongsTo(CharAccount::class, 'paymentAccountID', 'accountID');
     }
 
-    public function currency()
+    public function currency(): BelongsTo
     {
         return $this->belongsTo(Coin::class, 'coinsID', 'coinsID');
     }
 
-    public function entry()
+    public function entry(): BelongsTo
     {
         return $this->belongsTo(JournalEntry::class, 'entryID', 'entryID');
     }
 
-    public function creator()
+    public function creator(): BelongsTo
     {
-        return $this->belongsTo(User::class, 'created_by');
+        return $this->belongsTo(User::class, 'created_by', 'id');
     }
 
-    public function updater()
+    public function updater(): BelongsTo
     {
-        return $this->belongsTo(User::class, 'updated_by');
+        return $this->belongsTo(User::class, 'updated_by', 'id');
     }
 
-    public function poster()
+    public function poster(): BelongsTo
     {
-        return $this->belongsTo(User::class, 'posted_by');
+        return $this->belongsTo(User::class, 'posted_by', 'id');
     }
 
     // ─── Accessors ───────────────────────────────────────────────

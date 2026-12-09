@@ -262,7 +262,8 @@
         {{-- سعر الشراء --}}
         <td>
             <input
-                type="number"
+                type="text"
+                inputmode="decimal"
                 class="form-control form-control-sm row-price"
                 readonly
                 tabindex="-1"
@@ -272,7 +273,8 @@
         {{-- الكمية المتاحة --}}
         <td>
             <input
-                type="number"
+                type="text"
+                inputmode="decimal"
                 class="form-control form-control-sm row-available bg-light text-primary fw-bold"
                 readonly
                 tabindex="-1"
@@ -282,11 +284,10 @@
         {{-- كمية المرتجع --}}
         <td>
             <input
-                type="number"
+                type="text"
+                inputmode="decimal"
                 class="form-control form-control-sm row-measure border-primary fw-bold"
                 value="0"
-                min="0"
-                step="0.001"
                 disabled
                 oninput="calculatePurchaseReturnRow(this)"
             >
@@ -295,7 +296,8 @@
         {{-- الخصم (للعرض فقط — يجلب من الفاتورة الأصلية) --}}
         <td>
             <input
-                type="number"
+                type="text"
+                inputmode="decimal"
                 class="form-control form-control-sm row-discount bg-light"
                 value="0.00"
                 readonly
@@ -306,7 +308,8 @@
         {{-- الإجمالي --}}
         <td>
             <input
-                type="number"
+                type="text"
+                inputmode="decimal"
                 class="form-control form-control-sm row-total"
                 value="0.00"
                 readonly

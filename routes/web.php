@@ -822,17 +822,6 @@ Route::get(
 
 
 // -----------------------------------------------------
-// ✅ Helpers — دفعات فواتير الشراء المتاحة للفرز (جديد)
-// ⚠️ يجب أن يوضع قبل /{id}
-// -----------------------------------------------------
-
-Route::get(
-    '/operation/movements/helpers/balance-batches',
-    [InventoryMovementController::class, 'balanceBatches']
-)->name('movements.helpers.balanceBatches');
-
-
-// -----------------------------------------------------
 // ✅ فرز / تجهيز المخزون
 // -----------------------------------------------------
 
@@ -1104,7 +1093,7 @@ Route::post(
 // SECURITY GAP NOTE: These routes currently lack authentication/authorization middleware.
 // =====================================================
 // تصدير البيانات — محمي بالمصادقة (مجموعة web) + محدد المعدل (الفحص F-09)
-Route::prefix('admin/export')->middleware('throttle:30,1')->group(function () {
+Route::prefix('admin/export')->middleware(['can:export-data', 'throttle:30,1'])->group(function () {
     Route::get('/units', [\App\Http\Controllers\Admin\ExportController::class, 'units'])->name('admin.export.units');
     Route::get('/type', [\App\Http\Controllers\Admin\ExportController::class, 'type'])->name('admin.export.type');
     Route::get('/types', [\App\Http\Controllers\Admin\ExportController::class, 'type'])->name('admin.export.types');

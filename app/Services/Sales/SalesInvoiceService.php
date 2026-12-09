@@ -536,6 +536,10 @@ public function update(int $id, array $data): SalesInvoice
 
         $movementTotal = 0;
 
+        // مخزون الدفعات لكل مجموعة (صنف/مخزن/وحدة/مورد) — يُبنى مرة واحدة
+        // لكل مجموعة داخل الفاتورة، فلا يتكرر الاستعلام مع تعدد السطور.
+        $lotPools = [];
+
         // تجميع آخر تسعيرة لكل مجموعة (item, warehouse) دفعة واحدة لمنع N+1
         $pricingMap = [];
         $itemIds = $invoice->details->pluck('item_id')->unique()->filter()->values()->all();
@@ -577,7 +581,6 @@ public function update(int $id, array $data): SalesInvoice
         foreach ($invoice->details as $detail) {
             $quantity  = (float) $detail->quantity;
             $unitCost  = (float) $detail->cost_price;
-            $lineTotal = $quantity * $unitCost;
 
             $uKey = $detail->unit_id !== null ? (int) $detail->unit_id : '*';
             $sKey = $detail->supplier_account_id !== null ? (int) $detail->supplier_account_id : '*';
@@ -586,23 +589,47 @@ public function update(int $id, array $data): SalesInvoice
                 ?? $pricingMap["{$detail->item_id}|{$detail->warehouse_id}|*|*"]
                 ?? ['sale_price' => 0, 'min_price' => 0, 'max_price' => 0];
 
-            InventoryMovementDetail::create([
-                'movement_id'  => $movement->movement_id,
-                'item_id'      => $detail->item_id,
-                'type_id'      => $detail->type_id,
-                'unit_id'      => $detail->unit_id,
-                'code'         => $detail->code,
-                'warehouse_id' => $detail->warehouse_id,
-                'supplier_account_id' => $detail->supplier_account_id,
-                'quantity'     => $quantity,
-                'unit_cost'    => $unitCost,
-                'min_price'    => $lastPricing['min_price'] > 0 ? $lastPricing['min_price'] : null,
-                'max_price'    => $lastPricing['max_price'] > 0 ? $lastPricing['max_price'] : null,
-                'sale_price'   => $detail->price,
-                'total'        => $lineTotal,
-            ]);
+            // البيع المباشر: كل جزء من الكمية يُربط بدفعة الدخول التي خرج منها
+            // (قد يمتد السطر الواحد على أكثر من دفعة). بيع التوزيع توثيقي
+            // ومرتبط أصلاً بدفعة الأصل عبر distribution_details.
+            $allocations = [['lot' => null, 'quantity' => $quantity]];
 
-            $movementTotal += $lineTotal;
+            if (!$isFromDistribution) {
+                $itemId       = (int) $detail->item_id;
+                $warehouseId  = (int) $detail->warehouse_id;
+                $unitId       = $detail->unit_id !== null ? (int) $detail->unit_id : null;
+                $supplierId   = $detail->supplier_account_id !== null ? (int) $detail->supplier_account_id : null;
+                $poolKey      = "{$itemId}|{$warehouseId}|" . ($unitId ?? 'null') . '|' . ($supplierId ?? 'null');
+
+                if (!array_key_exists($poolKey, $lotPools)) {
+                    $lotPools[$poolKey] = $this->buildSaleLotPool($itemId, $warehouseId, $unitId, $supplierId);
+                }
+
+                $allocations = $this->allocateFromLotPool($lotPools[$poolKey], $quantity);
+            }
+
+            foreach ($allocations as $allocation) {
+                $allocQuantity = (float) $allocation['quantity'];
+
+                InventoryMovementDetail::create([
+                    'movement_id'  => $movement->movement_id,
+                    'item_id'      => $detail->item_id,
+                    'type_id'      => $detail->type_id,
+                    'unit_id'      => $detail->unit_id,
+                    'code'         => $detail->code,
+                    'warehouse_id' => $detail->warehouse_id,
+                    'supplier_account_id' => $detail->supplier_account_id,
+                    'lot_source_detail_id' => $allocation['lot'],
+                    'quantity'     => $allocQuantity,
+                    'unit_cost'    => $unitCost,
+                    'min_price'    => $lastPricing['min_price'] > 0 ? $lastPricing['min_price'] : null,
+                    'max_price'    => $lastPricing['max_price'] > 0 ? $lastPricing['max_price'] : null,
+                    'sale_price'   => $detail->price,
+                    'total'        => $allocQuantity * $unitCost,
+                ]);
+
+                $movementTotal += $allocQuantity * $unitCost;
+            }
         }
 
         $movement->total = $movementTotal;
@@ -610,6 +637,143 @@ public function update(int $id, array $data): SalesInvoice
 
         $movement->load('details');
         $this->inventoryService->applyMovement($movement);
+    }
+
+    /**
+     * بناء مخزون الدفعات لمجموعة (صنف/مخزن/وحدة/مورد) — استعلامان فقط:
+     *  1) دفعات الدخول بالترتيب (FIFO بالمعرّف).
+     *  2) مجموع الخروج المرتبط بكل دفعة.
+     *
+     * المتاح لكل دفعة = كمية الدخول − الخروج المرتبط بها. حركة
+     * "بيع توزيع" توثيقية مستثناة (لا خصم مزدوج).
+     *
+     * الربط تتبّعي فقط: التكلفة والتقييم والقيود المحاسبية لا تتغيّر.
+     *
+     * @return list<array{id:int, available:float}>
+     */
+    protected function buildSaleLotPool(
+        int $itemId,
+        int $warehouseId,
+        ?int $unitId,
+        ?int $supplierAccountId
+    ): array {
+        $lots = InventoryMovementDetail::query()
+            ->join('inventory_movements as im', 'im.movement_id', '=', 'inventory_movement_details.movement_id')
+            ->where('inventory_movement_details.item_id', $itemId)
+            ->where('inventory_movement_details.warehouse_id', $warehouseId)
+            ->when($unitId !== null, fn ($q) => $q->where('inventory_movement_details.unit_id', $unitId))
+            ->when(
+                $supplierAccountId === null,
+                fn ($q) => $q->whereNull('inventory_movement_details.supplier_account_id'),
+                fn ($q) => $q->where('inventory_movement_details.supplier_account_id', $supplierAccountId)
+            )
+            ->where('im.direction', 'in')
+            ->orderBy('inventory_movement_details.movement_detail_id')
+            ->select([
+                'inventory_movement_details.movement_detail_id',
+                'inventory_movement_details.quantity',
+            ])
+            ->get();
+
+        if ($lots->isEmpty()) {
+            return [];
+        }
+
+        $consumed = DB::table('inventory_movement_details as imd')
+            ->join('inventory_movements as im', 'im.movement_id', '=', 'imd.movement_id')
+            ->whereIn('imd.lot_source_detail_id', $lots->pluck('movement_detail_id')->all())
+            ->where('im.direction', 'out')
+            ->where('im.movement_type', '!=', InventoryMovement::TYPE_SALE_DISTRIBUTION)
+            ->select('imd.lot_source_detail_id as lot_id')
+            ->selectRaw('SUM(imd.quantity) as qty')
+            ->groupBy('imd.lot_source_detail_id')
+            ->pluck('qty', 'lot_id');
+
+        // ✅ الصادر التاريخي غير المرتبط بأي دفعة له نفس المجموعة
+        // (صنف/مخزن/وحدة/مورد) — يُخصم ظلّياً FIFO في الذاكرة فقط،
+        // بلا إنشاء روابط وهمية وبلا أي تعديل على السجلات التاريخية.
+        $unlinkedOut = (float) DB::table('inventory_movement_details as imd')
+            ->join('inventory_movements as im', 'im.movement_id', '=', 'imd.movement_id')
+            ->where('imd.item_id', $itemId)
+            ->where('imd.warehouse_id', $warehouseId)
+            ->when($unitId !== null, fn ($q) => $q->where('imd.unit_id', $unitId))
+            ->when(
+                $supplierAccountId === null,
+                fn ($q) => $q->whereNull('imd.supplier_account_id'),
+                fn ($q) => $q->where('imd.supplier_account_id', $supplierAccountId)
+            )
+            ->whereNull('imd.lot_source_detail_id')
+            ->where('im.direction', 'out')
+            ->where('im.movement_type', '!=', InventoryMovement::TYPE_SALE_DISTRIBUTION)
+            ->sum('imd.quantity');
+
+        $pool = [];
+        $unlinkedRemaining = $unlinkedOut;
+
+        foreach ($lots as $lot) {
+            $lotId = (int) $lot->movement_detail_id;
+            $available = (float) $lot->quantity - (float) ($consumed[$lotId] ?? 0);
+
+            if ($unlinkedRemaining > 0.000001 && $available > 0.000001) {
+                $take = min($available, $unlinkedRemaining);
+                $available -= $take;
+                $unlinkedRemaining -= $take;
+            }
+
+            if ($available <= 0.000001) {
+                continue;
+            }
+
+            $pool[] = ['id' => $lotId, 'available' => round($available, 6)];
+        }
+
+        return $pool;
+    }
+
+    /**
+     * تخصيص كمية سطر بيع من مخزون الدفعات (FIFO) مع خصمها من المخزون
+     * المتاح داخل الفاتورة نفسها (سطور متعددة لنفس المجموعة).
+     *
+     * لا تتجاوز الكمية المخصصة من أي دفعة ما تبقّى منها فعلياً. إذا لم
+     * تكفِ الدفعات (بيانات تاريخية بخروج غير مرتبط بدفعة) يُترك الفرق
+     * بلا دفعة بدل إفشال بيع صحيح على مستوى الرصيد الإجمالي — الذي سبق
+     * التحقق منه في validateStockAvailability.
+     *
+     * @param  list<array{id:int, available:float}>  $pool
+     * @return list<array{lot:?int, quantity:float}>
+     */
+    protected function allocateFromLotPool(array &$pool, float $quantity): array
+    {
+        $remaining = round($quantity, 6);
+
+        if ($remaining <= 0) {
+            return [['lot' => null, 'quantity' => $quantity]];
+        }
+
+        $allocations = [];
+
+        foreach ($pool as $index => $lot) {
+            if ($remaining <= 0.000001) {
+                break;
+            }
+
+            if ($lot['available'] <= 0.000001) {
+                continue;
+            }
+
+            $take = round(min($lot['available'], $remaining), 6);
+
+            $allocations[] = ['lot' => $lot['id'], 'quantity' => $take];
+
+            $pool[$index]['available'] = round($lot['available'] - $take, 6);
+            $remaining = round($remaining - $take, 6);
+        }
+
+        if ($remaining > 0.000001) {
+            $allocations[] = ['lot' => null, 'quantity' => $remaining];
+        }
+
+        return $allocations;
     }
 
     public function deleteInventoryMovement(SalesInvoice $invoice): void

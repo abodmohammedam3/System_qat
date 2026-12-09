@@ -4,7 +4,7 @@
 
             {{-- البحث --}}
             <div class="col-md-4">
-                <label class="form-label small mb-1">البحث</label>
+                <label for="jeSearch" class="form-label small mb-1">البحث</label>
                 <div class="input-group input-group-sm">
                     <span class="input-group-text">
                         <i class="bi bi-search"></i>
@@ -14,12 +14,19 @@
                            class="form-control"
                            placeholder="رقم القيد، البيان، المستند..."
                            autocomplete="off">
+                    <button type="button"
+                            id="jeClearSearch"
+                            class="btn btn-outline-secondary d-none"
+                            title="مسح البحث"
+                            aria-label="مسح البحث">
+                        <i class="bi bi-x"></i>
+                    </button>
                 </div>
             </div>
 
             {{-- من تاريخ --}}
             <div class="col-md-2">
-                <label class="form-label small mb-1">من تاريخ</label>
+                <label for="jeDateFrom" class="form-label small mb-1">من تاريخ</label>
                 <input type="date"
                        id="jeDateFrom"
                        class="form-control form-control-sm">
@@ -27,7 +34,7 @@
 
             {{-- إلى تاريخ --}}
             <div class="col-md-2">
-                <label class="form-label small mb-1">إلى تاريخ</label>
+                <label for="jeDateTo" class="form-label small mb-1">إلى تاريخ</label>
                 <input type="date"
                        id="jeDateTo"
                        class="form-control form-control-sm">
@@ -35,7 +42,7 @@
 
             {{-- نوع المستند --}}
             <div class="col-md-2">
-                <label class="form-label small mb-1">نوع المستند</label>
+                <label for="jeDocType" class="form-label small mb-1">نوع المستند</label>
                 <select id="jeDocType" class="form-select form-select-sm">
                     <option value="">الكل</option>
                     <option value="قيد افتتاحي">قيد افتتاحي</option>
@@ -54,12 +61,13 @@
                     <button type="button"
                             class="btn btn-sm btn-primary flex-grow-1"
                             id="jeBtnApply">
-                        <i class="bi bi-funnel"></i> تطبيق
+                        <i class="bi bi-funnel me-1"></i> تطبيق
                     </button>
                     <button type="button"
                             class="btn btn-sm btn-outline-secondary"
                             id="jeBtnReset"
-                            title="إعادة تعيين">
+                            title="إعادة تعيين"
+                            aria-label="إعادة تعيين">
                         <i class="bi bi-x-lg"></i>
                     </button>
                 </div>

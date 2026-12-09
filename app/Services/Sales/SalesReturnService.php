@@ -6,6 +6,7 @@ use App\Models\Accounting\CharAccount;
 use App\Models\Inventory\InventoryMovement;
 use App\Models\Inventory\InventoryMovementDetail;
 use App\Models\Inventory\Stock;
+use App\Models\Purchases\DistributionDetail;
 use App\Models\Sales\SalesReturn;
 use App\Models\Sales\SalesReturnDetail;
 use App\Models\Sales\SalesInvoice;
@@ -468,34 +469,44 @@ class SalesReturnService
 
         $movementTotal = 0;
 
+        // المخصص المتراكم على صفوف البيع داخل نفس المرتجع (سطور متعددة)
+        $rowReserved = [];
+
         foreach ($salesReturn->details as $detail) {
-            $quantity  = (float) $detail->quantity;
-            $unitCost  = (float) ($detail->cost_price ?? 0);
-            $lineTotal = $quantity * $unitCost;
+            $quantity = (float) $detail->quantity;
+            $unitCost = (float) ($detail->cost_price ?? 0);
 
             /* ✅ وراثة مورد الدفعة الأصلية:
                سطر البيع الأصلي (supplier_account_id المُخزن عند البيع)
                أو الدفعة التي خرج منها فعلياً عبر حركة البيع. */
             $supplierAccountId = $this->resolveSupplierForSaleReturn($detail);
 
-            InventoryMovementDetail::create([
-                'movement_id'  => $movement->movement_id,
-                'item_id'      => $detail->item_id,
-                'type_id'      => $detail->type_id,
-                'unit_id'      => $detail->unit_id,
-                'code'         => $detail->code,
-                'warehouse_id' => $detail->warehouse_id ?: $headerWarehouse,
-                'supplier_account_id'  => $supplierAccountId,
-                'lot_source_detail_id' => $this->resolveLotSourceForSaleReturn($detail),
-                'quantity'     => $quantity,
-                'unit_cost'    => $unitCost,
-                'min_price'    => null,
-                'max_price'    => null,
-                'sale_price'   => $detail->price,
-                'total'        => $lineTotal,
-            ]);
+            /* ✅ توزيع الكمية المرتجعة FIFO على صفوف البيع الأصلية (كل دفعة
+               صف مستقل) — لا يكفي ربطها بآخر صف بيع كما كان سابقاً. */
+            $allocations = $this->allocateSaleRowsForReturn($detail, $quantity, $rowReserved);
 
-            $movementTotal += $lineTotal;
+            foreach ($allocations as $allocation) {
+                $allocQuantity = (float) $allocation['quantity'];
+
+                InventoryMovementDetail::create([
+                    'movement_id'  => $movement->movement_id,
+                    'item_id'      => $detail->item_id,
+                    'type_id'      => $detail->type_id,
+                    'unit_id'      => $detail->unit_id,
+                    'code'         => $detail->code,
+                    'warehouse_id' => $detail->warehouse_id ?: $headerWarehouse,
+                    'supplier_account_id'  => $supplierAccountId,
+                    'lot_source_detail_id' => $allocation['lot'],
+                    'quantity'     => $allocQuantity,
+                    'unit_cost'    => $unitCost,
+                    'min_price'    => null,
+                    'max_price'    => null,
+                    'sale_price'   => $detail->price,
+                    'total'        => $allocQuantity * $unitCost,
+                ]);
+
+                $movementTotal += $allocQuantity * $unitCost;
+            }
         }
 
         $movement->total = $movementTotal;
@@ -503,6 +514,229 @@ class SalesReturnService
 
         $movement->load('details');
         $this->inventoryService->applyMovement($movement);
+    }
+
+    /**
+     * توزيع كمية سطر مرتجع على صفوف حركة البيع الأصلية (FIFO) — صف لكل دفعة.
+     *
+     * - يحفظ سلسلة التتبّع: مرتجع ← صف البيع ← دفعة الشراء/الفرز.
+     * - يمنع تجاوز الكمية المباعة من كل صف بيع بعد خصم المرتجعات السابقة.
+     * - لا يغيّر التكلفة: كل الصفوف تستخدم تكلفة سطر المرتجع الأصلية،
+     *   فيبقى إجمالي قيمة المرتجع والقيود المحاسبية كما هي حرفياً.
+     * - فواتير التوزيع تبقى على مسارها الحالي (الربط عبر صفوف التوزيع).
+     *
+     * @param  array<int, float>  $reserved  المخصص داخل نفس المرتجع (بالمرجع)
+     * @return list<array{lot: ?int, quantity: float}>
+     */
+    protected function allocateSaleRowsForReturn(
+        SalesReturnDetail $detail,
+        float $quantity,
+        array &$reserved
+    ): array {
+        $fallback = [[
+            'lot'      => $this->resolveLotSourceForSaleReturn($detail),
+            'quantity' => $quantity,
+        ]];
+
+        $invoiceDetail = SalesInvoiceDetail::find($detail->sales_invoice_detail_id);
+
+        if (!$invoiceDetail) {
+            return $fallback;
+        }
+
+        // فاتورة من التوزيع: الربط بدفعة الأصل قائم عبر صفوف التوزيع
+        $isFromDistribution = DistributionDetail::query()
+            ->where('sales_invoice_id', $invoiceDetail->sales_invoice_id)
+            ->exists();
+
+        if ($isFromDistribution) {
+            return $fallback;
+        }
+
+        /* ✅ المطابقة تشمل سعر السطر (sale_price المخزن على صف الحركة):
+           يمنع ربط مرتجع سطر بسعر 200 بصف بيع سعره 150. */
+        $linePrice = (float) $invoiceDetail->price;
+
+        $applyMatch = function ($query) use ($invoiceDetail, $linePrice) {
+            $query->where('inventory_movement_details.item_id', $invoiceDetail->item_id)
+                ->where('inventory_movement_details.warehouse_id', $invoiceDetail->warehouse_id)
+                ->where('inventory_movement_details.sale_price', $linePrice)
+                ->when(
+                    $invoiceDetail->unit_id !== null,
+                    fn ($q) => $q->where('inventory_movement_details.unit_id', $invoiceDetail->unit_id),
+                    fn ($q) => $q->whereNull('inventory_movement_details.unit_id')
+                )
+                ->when(
+                    $invoiceDetail->type_id !== null,
+                    fn ($q) => $q->where('inventory_movement_details.type_id', $invoiceDetail->type_id),
+                    fn ($q) => $q->whereNull('inventory_movement_details.type_id')
+                )
+                ->when(
+                    $invoiceDetail->code !== null && $invoiceDetail->code !== '',
+                    fn ($q) => $q->where('inventory_movement_details.code', $invoiceDetail->code)
+                )
+                ->when(
+                    $invoiceDetail->supplier_account_id !== null,
+                    fn ($q) => $q->where('inventory_movement_details.supplier_account_id', $invoiceDetail->supplier_account_id),
+                    fn ($q) => $q->whereNull('inventory_movement_details.supplier_account_id')
+                );
+        };
+
+        $saleRowsQuery = InventoryMovementDetail::query()
+            ->join('inventory_movements as im', 'im.movement_id', '=', 'inventory_movement_details.movement_id')
+            ->where('im.source_type', InventoryMovement::SOURCE_SALES_INVOICE)
+            ->where('im.source_id', $invoiceDetail->sales_invoice_id)
+            ->where('im.direction', InventoryMovement::DIRECTION_OUT)
+            ->where('im.movement_type', '!=', InventoryMovement::TYPE_SALE_DISTRIBUTION);
+
+        $applyMatch($saleRowsQuery);
+
+        $saleRows = $saleRowsQuery
+            ->orderBy('inventory_movement_details.movement_detail_id')
+            ->select('inventory_movement_details.*')
+            ->get();
+
+        if ($saleRows->isEmpty()) {
+            return $fallback;
+        }
+
+        /* ✅ شريحة السطر داخل صفوف الحركة:
+           الصفوف تُنشأ بنفس ترتيب سطور الفاتورة، فتُحسب إزاحة = مجموع
+           كميات السطور المتطابقة الأسبق (نفس الخصائص والسعر). ثم يُخصم
+           للمرتجع من شريحة سطره فقط، فلا يختلط سطران متطابقان. */
+        $siblings = SalesInvoiceDetail::query()
+            ->where('sales_invoice_id', $invoiceDetail->sales_invoice_id)
+            ->where('item_id', $invoiceDetail->item_id)
+            ->where('warehouse_id', $invoiceDetail->warehouse_id)
+            ->where('price', $linePrice)
+            ->when(
+                $invoiceDetail->unit_id !== null,
+                fn ($q) => $q->where('unit_id', $invoiceDetail->unit_id),
+                fn ($q) => $q->whereNull('unit_id')
+            )
+            ->when(
+                $invoiceDetail->type_id !== null,
+                fn ($q) => $q->where('type_id', $invoiceDetail->type_id),
+                fn ($q) => $q->whereNull('type_id')
+            )
+            ->when(
+                $invoiceDetail->code !== null && $invoiceDetail->code !== '',
+                fn ($q) => $q->where('code', $invoiceDetail->code)
+            )
+            ->when(
+                $invoiceDetail->supplier_account_id !== null,
+                fn ($q) => $q->where('supplier_account_id', $invoiceDetail->supplier_account_id),
+                fn ($q) => $q->whereNull('supplier_account_id')
+            )
+            ->orderBy('sales_invoice_detail_id')
+            ->get(['sales_invoice_detail_id', 'quantity']);
+
+        $windowStart = null;
+        $windowEnd   = null;
+        $offset      = 0.0;
+
+        foreach ($siblings as $sibling) {
+            $siblingQty = (float) $sibling->quantity;
+
+            if ((int) $sibling->sales_invoice_detail_id === (int) $invoiceDetail->sales_invoice_detail_id) {
+                $windowStart = $offset;
+                $windowEnd   = $offset + $siblingQty;
+                break;
+            }
+
+            $offset += $siblingQty;
+        }
+
+        $candidates     = [];
+        $slicedQuantity = 0.0;
+        $position       = 0.0;
+
+        foreach ($saleRows as $row) {
+            $rowQty   = (float) $row->quantity;
+            $rowStart = $position;
+            $rowEnd   = $position + $rowQty;
+            $position = $rowEnd;
+
+            if ($windowStart === null) {
+                $takeQty = $rowQty;
+            } else {
+                $overlap = min($rowEnd, $windowEnd) - max($rowStart, $windowStart);
+
+                if ($overlap <= 0.000001) {
+                    continue;
+                }
+
+                $takeQty = $overlap;
+            }
+
+            $candidates[] = [
+                'id'       => (int) $row->movement_detail_id,
+                'quantity' => $takeQty,
+            ];
+
+            $slicedQuantity += $takeQty;
+        }
+
+        if ($windowStart !== null && $slicedQuantity <= 0.000001) {
+            // بيانات قديمة لا تطابق الترتيب المتوقع → المسار السابق (كل الصفوف)
+            $candidates = $saleRows->map(fn ($row) => [
+                'id'       => (int) $row->movement_detail_id,
+                'quantity' => (float) $row->quantity,
+            ])->all();
+        }
+
+        $saleRowIds = $saleRows
+            ->pluck('movement_detail_id')
+            ->map(fn ($id) => (int) $id)
+            ->all();
+
+        // الكميات المرتجعة سابقاً من كل صف بيع (من صفوف حركة المرتجعات)
+        $alreadyReturned = DB::table('inventory_movement_details as imd')
+            ->join('inventory_movements as im', 'im.movement_id', '=', 'imd.movement_id')
+            ->whereIn('imd.lot_source_detail_id', $saleRowIds)
+            ->where('im.source_type', InventoryMovement::SOURCE_SALES_RETURN)
+            ->select('imd.lot_source_detail_id as lot_id')
+            ->selectRaw('SUM(imd.quantity) as qty')
+            ->groupBy('imd.lot_source_detail_id')
+            ->pluck('qty', 'lot_id');
+
+        $allocations = [];
+        $remaining   = round((float) $quantity, 6);
+
+        foreach ($candidates as $candidate) {
+            if ($remaining <= 0.000001) {
+                break;
+            }
+
+            $rowId = (int) $candidate['id'];
+
+            $available = (float) $candidate['quantity']
+                - (float) ($alreadyReturned[$rowId] ?? 0)
+                - (float) ($reserved[$rowId] ?? 0);
+
+            if ($available <= 0.000001) {
+                continue;
+            }
+
+            $take = round(min($available, $remaining), 6);
+
+            if ($take <= 0) {
+                continue;
+            }
+
+            $allocations[] = ['lot' => $rowId, 'quantity' => $take];
+
+            $reserved[$rowId] = (float) ($reserved[$rowId] ?? 0) + $take;
+            $remaining = round($remaining - $take, 6);
+        }
+
+        if ($remaining > 0.000001) {
+            // لا تكفي صفوف البيع (بيانات قديمة): يُترك المتبقي بلا دفعة
+            // بدل إفشال مرتجع صحيح على مستوى سطر الفاتورة.
+            $allocations[] = ['lot' => null, 'quantity' => $remaining];
+        }
+
+        return $allocations;
     }
 
     /**

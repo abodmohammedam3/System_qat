@@ -289,11 +289,10 @@
         {{-- سعر الوحدة --}}
         <td>
             <input
-                type="number"
+                type="text"
+                inputmode="decimal"
                 class="form-control form-control-sm row-price"
                 value="0"
-                min="0"
-                step="0.01"
                 disabled
                 oninput="calculateSalesRow(this)"
             >
@@ -318,11 +317,10 @@
         {{-- العدد --}}
         <td>
             <input
-                type="number"
+                type="text"
+                inputmode="decimal"
                 class="form-control form-control-sm row-measure"
                 value="0"
-                min="0"
-                step="0.001"
                 disabled
                 oninput="calculateSalesRow(this)"
             >
@@ -331,11 +329,10 @@
         {{-- الخصم --}}
         <td>
             <input
-                type="number"
+                type="text"
+                inputmode="decimal"
                 class="form-control form-control-sm row-discount"
                 value="0"
-                min="0"
-                step="0.01"
                 disabled
                 oninput="calculateSalesRow(this)"
             >
@@ -344,7 +341,8 @@
         {{-- الإجمالي --}}
         <td>
             <input
-                type="number"
+                type="text"
+                inputmode="decimal"
                 class="form-control form-control-sm row-total"
                 value="0.00"
                 readonly
@@ -473,22 +471,20 @@
                     <div class="col-md-6">
                         <label class="form-label">الكمية المفرزة (كجم) <span class="text-danger">*</span></label>
                         <input
-                            type="number"
+                            type="text"
+                            inputmode="decimal"
                             class="form-control"
                             id="sortingInputQty"
-                            step="0.001"
-                            min="0.001"
                             oninput="calculateSortingFromBalance()"
                         >
                     </div>
                     <div class="col-md-6">
                         <label class="form-label">عدد الحبات الناتجة <span class="text-danger">*</span></label>
                         <input
-                            type="number"
+                            type="text"
+                            inputmode="decimal"
                             class="form-control"
                             id="sortingOutputQty"
-                            step="1"
-                            min="1"
                             oninput="calculateSortingFromBalance()"
                         >
                     </div>
@@ -508,15 +504,15 @@
                 <div class="row g-3 mt-2">
                     <div class="col-md-4">
                         <label class="form-label">سعر البيع للحبة</label>
-                        <input type="number" class="form-control" id="sortingSalePrice" step="0.01" min="0">
+                        <input type="text" inputmode="decimal" class="form-control" id="sortingSalePrice">
                     </div>
                     <div class="col-md-4">
                         <label class="form-label">الحد الأدنى</label>
-                        <input type="number" class="form-control" id="sortingMinPrice" step="0.01" min="0">
+                        <input type="text" inputmode="decimal" class="form-control" id="sortingMinPrice">
                     </div>
                     <div class="col-md-4">
                         <label class="form-label">الحد الأعلى</label>
-                        <input type="number" class="form-control" id="sortingMaxPrice" step="0.01" min="0">
+                        <input type="text" inputmode="decimal" class="form-control" id="sortingMaxPrice">
                     </div>
                 </div>
 

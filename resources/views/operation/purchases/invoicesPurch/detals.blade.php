@@ -168,9 +168,8 @@
             <div class="col-md-4">
                 <label for="PuInTaxCost" class="form-label">تكلفة الضريبة</label>
                 <input
-                    type="number"
-                    step="0.01"
-                    min="0"
+                    type="text"
+                    inputmode="decimal"
                     class="form-control"
                     id="PuInTaxCost"
                     name="PuInTaxCost"
@@ -182,9 +181,8 @@
             <div class="col-md-4">
                 <label for="PuInTransportation" class="form-label">تكلفة النقل</label>
                 <input
-                    type="number"
-                    step="0.01"
-                    min="0"
+                    type="text"
+                    inputmode="decimal"
                     class="form-control"
                     id="PuInTransportation"
                     name="PuInTransportation"
@@ -196,9 +194,8 @@
             <div class="col-md-4">
                 <label for="PuInOtherCost" class="form-label">تكاليف أخرى</label>
                 <input
-                    type="number"
-                    step="0.01"
-                    min="0"
+                    type="text"
+                    inputmode="decimal"
                     class="form-control"
                     id="PuInOtherCost"
                     name="PuInOtherCost"
@@ -358,11 +355,10 @@
 
         <td>
             <input
-                type="number"
+                type="text"
+                inputmode="decimal"
                 class="form-control form-control-sm row-weight"
                 placeholder="الكمية"
-                min="0"
-                step="0.001"
                 disabled
                 oninput="calculateRow(this)"
             >
@@ -370,11 +366,10 @@
 
         <td>
             <input
-                type="number"
+                type="text"
+                inputmode="decimal"
                 class="form-control form-control-sm row-price"
                 value="0"
-                min="0"
-                step="0.01"
                 disabled
                 oninput="calculateRow(this)"
             >
@@ -382,11 +377,10 @@
 
         <td>
             <input
-                type="number"
+                type="text"
+                inputmode="decimal"
                 class="form-control form-control-sm row-discount"
                 value="0"
-                min="0"
-                step="0.01"
                 disabled
                 oninput="calculateRow(this)"
             >
@@ -394,7 +388,8 @@
 
         <td>
             <input
-                type="number"
+                type="text"
+                inputmode="decimal"
                 class="form-control form-control-sm row-total"
                 value="0.00"
                 readonly

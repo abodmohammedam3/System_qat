@@ -30,25 +30,18 @@ return new class extends Migration
         // ============================================
         // 2) حذف الأعمدة القديمة (إن وُجدت)
         // ============================================
-        // entryID مُشار إليه بمفتاح أجنبي (entryID ← journal_entries):
-        //   - MySQL يحذف العمود مع الـ FK — نُبقي السلوك الأصلي (إعادة ترتيب الأعمدة)
-        //   - SQLite يرفض حذف عمود مُشار إليه بمفتاح أجنلى (خطأ "unknown column
-        //     \"entryID\" in foreign key definition") — نُتخطى الحذف لأن الغاية
-        //     من الحذف إعادة الترتيب فقط (لا قيمة وظيفية)
+        // إصلاح عيب هجرة: كان entryID يُحذف على MySQL "لإعادة ترتيب الأعمدة"
+        // ثم لا يُعاد إضافته (لأن $entryIdExists يبقى true)، فيفشل migrate على
+        // قاعدة جديدة عند after('entryID') بعمود غير موجود. الترتيب تجميلي،
+        // فنُبقي العمود ومفتاحه الأجنبي كما هما.
         $entryIdExists = Schema::hasColumn('purchase_invoices', 'entryID');
-        $canDropEntryId = $entryIdExists
-            && DB::connection()->getDriverName() === 'mysql';
 
-        Schema::table('purchase_invoices', function (Blueprint $table) use ($canDropEntryId) {
+        Schema::table('purchase_invoices', function (Blueprint $table) {
             $this->dropColumnIfExists($table, 'purchase_invoices', 'created_by');
             $this->dropColumnIfExists($table, 'purchase_invoices', 'updated_by');
             $this->dropColumnIfExists($table, 'purchase_invoices', 'is_posted');
             $this->dropColumnIfExists($table, 'purchase_invoices', 'posted_at');
             $this->dropColumnIfExists($table, 'purchase_invoices', 'posted_by');
-
-            if ($canDropEntryId) {
-                $this->dropColumnIfExists($table, 'purchase_invoices', 'entryID');
-            }
         });
 
         // ============================================

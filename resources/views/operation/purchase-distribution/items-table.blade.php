@@ -18,12 +18,17 @@
                 <input type="text"
                        class="form-control border-start-0 ps-0"
                        id="itemsSearch"
-                       placeholder="بحث في الأصناف...">
+                       placeholder="بحث في الأصناف..."
+                       aria-label="بحث في الأصناف"
+                       autocomplete="off">
             </div>
-           <button type="button" class="btn btn-sm btn-outline-secondary"
-        id="itemsClearBtn">
-    <i class="bi bi-x-lg"></i> 
-</button>
+            <button type="button"
+                    class="btn btn-sm btn-outline-secondary"
+                    id="itemsClearBtn"
+                    title="تفريغ البحث"
+                    aria-label="تفريغ البحث">
+                <i class="bi bi-x-lg"></i>
+            </button>
         </div>
     </div>
 
@@ -32,7 +37,9 @@
             <i class="bi bi-inbox fs-3 d-block mb-1 opacity-50"></i>
             <div class="small">أضف فاتورة لعرض أصنافها.</div>
         </div>
-        <div class="table-responsive" id="itemsTableWrapper"
+
+        <div class="table-responsive"
+             id="itemsTableWrapper"
              style="display:none; max-height:280px; overflow-y:auto;">
             <table class="table table-sm table-hover align-middle mb-0">
                 <thead class="table-light sticky-top">
@@ -42,10 +49,10 @@
                         <th class="fw-semibold">النوع</th>
                         <th class="fw-semibold">الوحدة</th>
                         <th class="fw-semibold">الرمز</th>
-                        <th class="text-end fw-semibold">الكمية</th>
-                        <th class="text-end fw-semibold">المتبقي</th>
-                        <th class="text-end fw-semibold">تكلفة الوحدة</th>
-                        <th class="text-end fw-semibold">سعر بيع الوحدة</th>
+                        <th class="text-end fw-semibold" dir="ltr">الكمية</th>
+                        <th class="text-end fw-semibold" dir="ltr">المتبقي</th>
+                        <th class="text-end fw-semibold" dir="ltr">تكلفة الوحدة</th>
+                        <th class="text-end fw-semibold" dir="ltr">سعر بيع الوحدة</th>
                     </tr>
                 </thead>
                 <tbody id="itemsTableBody"></tbody>

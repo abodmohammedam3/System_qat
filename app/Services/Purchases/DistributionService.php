@@ -9,6 +9,10 @@ use App\Models\Purchases\DistributionDetail;
 use App\Models\Purchases\DistributionLog;
 use App\Models\Sales\SalesInvoice;
 use App\Services\Sales\SalesInvoiceService;
+use Illuminate\Database\Eloquent\Collection as EloquentCollection;
+use Illuminate\Support\Carbon;
+use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
@@ -39,9 +43,18 @@ class DistributionService
      */
     public function issueInvoice(int $customerId, array $distributionIds, array $options = []): SalesInvoice
     {
+        $distributionIds = array_values(array_unique(array_filter(array_map('intval', $distributionIds))));
         $paymentMethod = (int) ($options['payment_method'] ?? SalesInvoice::PAYMENT_CREDIT);
         $paymentAccountId = !empty($options['payment_account_id']) ? (int) $options['payment_account_id'] : null;
-        $detailIds = !empty($options['detail_ids']) ? array_map('intval', (array) $options['detail_ids']) : null;
+        $detailIds = !empty($options['detail_ids'])
+            ? array_values(array_unique(array_filter(array_map('intval', (array) $options['detail_ids']))))
+            : null;
+
+        if (empty($distributionIds)) {
+            throw ValidationException::withMessages([
+                'distribution_ids' => 'يرجى تحديد توزيع واحد على الأقل.',
+            ]);
+        }
 
         if ($paymentMethod !== SalesInvoice::PAYMENT_CREDIT) {
             if (empty($paymentAccountId)) {
@@ -76,6 +89,7 @@ class DistributionService
 
         try {
             return DB::transaction(function () use ($customerId, $distributionIds, $detailIds, $paymentMethod, $paymentAccountId, $customer, $options) {
+                /** @var EloquentCollection<int, DistributionDetail> $details */
                 $details = $this->lockDetailsForInvoicing($customerId, $distributionIds, $detailIds);
 
                 if ($details->isEmpty()) {
@@ -88,14 +102,15 @@ class DistributionService
                 $this->guardDistributionsAreDraft($details);
 
                 foreach ($details as $d) {
+                    $detailId = (int) $d->getAttribute('id');
                     if (!$d->movementDetail) {
                         throw ValidationException::withMessages([
-                            'details' => "صف التوزيع رقم {$d->id} غير مرتبط بحركة مخزون صحيحة.",
+                            'details' => "صف التوزيع رقم {$detailId} غير مرتبط بحركة مخزون صحيحة.",
                         ]);
                     }
                     if (!$d->purchaseInvoice) {
                         throw ValidationException::withMessages([
-                            'details' => "صف التوزيع رقم {$d->id} غير مرتبط بفاتورة شراء صحيحة.",
+                            'details' => "صف التوزيع رقم {$detailId} غير مرتبط بفاتورة شراء صحيحة.",
                         ]);
                     }
                 }
@@ -113,7 +128,7 @@ class DistributionService
                 $exchangeRate = (float) ($firstInvoice->exchange_rate ?: 1);
 
                 // 3) تجميع أكواد التوزيعات المشاركة للبيان
-                $distCodes = $details->map(fn ($d) => $d->distribution?->code)
+                $distCodes = $details->map(fn (DistributionDetail $d) => $d->distribution?->code)
                     ->filter()->unique()->values()->implode('، ');
 
                 // 4) تجهيز تفاصيل فاتورة البيع من صفوف التوزيع (النوع والوحدة من صف التوزيع نفسه)
@@ -121,7 +136,7 @@ class DistributionService
                     $md = $d->movementDetail;
 
                     return [
-                        'distribution_detail_id' => (int) $d->id,
+                        'distribution_detail_id' => (int) $d->getAttribute('id'),
                         'item_id'                => (int) $md->item_id,
                         'type_id'                => $d->type_id !== null
                             ? (int) $d->type_id
@@ -148,10 +163,17 @@ class DistributionService
 
                 $reference = $options['reference'] ?? ($distCodes !== '' ? $distCodes : null);
 
+                /** @var list<int> $detailIdList */
+                $detailIdList = $details
+                    ->map(fn (DistributionDetail $d): int => (int) $d->getAttribute('id'))
+                    ->filter(fn (int $id): bool => $id > 0)
+                    ->values()
+                    ->all();
+
                 // 5) إنشاء فاتورة البيع مع تمرير distribution_detail_ids قبل الترحيل
                 //    (يمنع الخصم المزدوج وينشئ حركة TYPE_SALE_DISTRIBUTION التوثيقية)
                 $salesInvoice = $this->salesInvoiceService->create([
-                    'invoice_date'            => now()->toDateString(),
+                    'invoice_date'            => $this->resolveInvoiceDate($distributionIds, $options['invoice_date'] ?? null),
                     'account_id'              => (int) $customer->accountID,
                     'payment_account_id'      => $paymentMethod === SalesInvoice::PAYMENT_CREDIT ? null : $paymentAccountId,
                     'coin_id'                 => $coinId,
@@ -161,13 +183,15 @@ class DistributionService
                     'reference'               => $reference,
                     'details'                 => $invoiceDetails,
                     'skip_stock_validation'   => true,
-                    'distribution_detail_ids' => $details->pluck('id')->all(),
+                    'distribution_detail_ids' => $detailIdList,
                 ]);
 
                 // 6) تحديث حالة التوزيعات وتسجيل سجل التتبع
                 $remainingByDist = DistributionDetail::query()
                     ->whereIn('distribution_id', $distributionIds)
+                    ->whereNotIn('id', $detailIdList)
                     ->whereNull('sales_invoice_id')
+                    ->whereNull('invoiced_at')
                     ->groupBy('distribution_id')
                     ->selectRaw('distribution_id, COUNT(*) as c')
                     ->pluck('c', 'distribution_id');
@@ -183,7 +207,7 @@ class DistributionService
                         $dist->update([
                             'status'      => Distribution::STATUS_INVOICED,
                             'invoiced_at' => now(),
-                            'invoiced_by' => auth()->id(),
+                            'invoiced_by' => Auth::id(),
                         ]);
                     }
 
@@ -215,17 +239,47 @@ class DistributionService
         }
     }
 
+    /**
+     * تاريخ فاتورة البيع المشتقة من التوزيع.
+     *
+     * القاعدة: تاريخ التوزيع الفعلي الذي أدخله المستخدم — لا تاريخ تنفيذ
+     * الطلب (now) — حتى تظهر الفاتورة وتقرير المبيعات وكشف العميل داخل
+     * الفترة الصحيحة. عند تعدد التوزيعات بتواريخ مختلفة يُعتمد أحدث تاريخ
+     * (الفاتورة لا تسبق آخر كمية خرجت للعميل)، ويمكن تجاوزه صراحةً عبر
+     * الخيار invoice_date من الواجهة.
+     *
+     * لا يُعدَّل أي تاريخ تاريخي: هذا التاريخ يُستخدم للفاتورة الجديدة فقط.
+     */
+    protected function resolveInvoiceDate(array $distributionIds, ?string $explicit): string
+    {
+        $explicit = is_string($explicit) ? trim($explicit) : '';
+
+        if ($explicit !== '') {
+            return Carbon::parse($explicit)->toDateString();
+        }
+
+        $latest = Distribution::query()
+            ->whereIn('id', $distributionIds)
+            ->max('distribution_date');
+
+        return $latest ? Carbon::parse($latest)->toDateString() : now()->toDateString();
+    }
+
     // =========================================================
     // قفل صفوف التوزيع من التزامن قبل الفوترة
     // =========================================================
-    protected function lockDetailsForInvoicing(int $customerId, array $distributionIds, ?array $detailIds = null)
+    /**
+     * @return EloquentCollection<int, DistributionDetail>
+     */
+    protected function lockDetailsForInvoicing(int $customerId, array $distributionIds, ?array $detailIds = null): EloquentCollection
     {
         return DistributionDetail::query()
             ->whereIn('distribution_id', $distributionIds)
             ->where('customer_id', $customerId)
             ->whereNull('sales_invoice_id')
             ->whereNull('invoiced_at')
-            ->when(!empty($detailIds), fn($q) => $q->whereIn('id', $detailIds))
+            ->when(!empty($detailIds), fn ($q) => $q->whereIn('id', $detailIds))
+            ->orderBy('id')
             ->with([
                 'distribution:id,code,status',
                 'movementDetail.item:itemID,itemName2',
@@ -238,7 +292,10 @@ class DistributionService
     // =========================================================
     // حماية من إصدار صفوف ضمن توزيع مفوتر جزئيًّا
     // =========================================================
-    protected function guardDistributionsAreDraft($details): void
+    /**
+     * @param  Collection<int, DistributionDetail>  $details
+     */
+    protected function guardDistributionsAreDraft(Collection $details): void
     {
         $distIds = $details->pluck('distribution_id')->unique();
 

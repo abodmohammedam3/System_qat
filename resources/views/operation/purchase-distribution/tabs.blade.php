@@ -1,29 +1,41 @@
 {{-- الأزرار --}}
-<ul class="nav nav-tabs mb-3" id="mainTabs">
-    <li class="nav-item">
-        <button class="nav-link active" data-tab="distribute" type="button">
-            <i class="bi bi-diagram-3"></i> توزيع
+<ul class="nav nav-tabs mb-3" id="mainTabs" role="tablist">
+    <li class="nav-item" role="presentation">
+        <button class="nav-link active"
+                data-tab="distribute"
+                type="button"
+                role="tab"
+                aria-selected="true">
+            <i class="bi bi-diagram-3 me-1"></i> توزيع
         </button>
     </li>
-    <li class="nav-item">
-        <button class="nav-link" data-tab="issue" type="button">
-            <i class="bi bi-receipt"></i> إصدار فواتير
+    <li class="nav-item" role="presentation">
+        <button class="nav-link"
+                data-tab="issue"
+                type="button"
+                role="tab"
+                aria-selected="false">
+            <i class="bi bi-receipt me-1"></i> إصدار فواتير
         </button>
     </li>
-    <li class="nav-item">
-        <button class="nav-link" data-tab="history" type="button">
-            <i class="bi bi-clock-history"></i> سجل التوزيعات
+    <li class="nav-item" role="presentation">
+        <button class="nav-link"
+                data-tab="history"
+                type="button"
+                role="tab"
+                aria-selected="false">
+            <i class="bi bi-clock-history me-1"></i> سجل التوزيعات
         </button>
     </li>
 </ul>
 
 {{-- 1) تبويب التوزيع --}}
-<div id="tab-distribute" class="tab-pane-content">
+<div id="tab-distribute" class="tab-pane-content vstack gap-3">
     @include('operation.purchase-distribution.header')
     @include('operation.purchase-distribution.distribution-info')
-    <div class="mt-3">@include('operation.purchase-distribution.items-table')</div>
-    <div class="mt-3">@include('operation.purchase-distribution.summary')</div>
-    <div class="mt-3">@include('operation.purchase-distribution.actions')</div>
+    @include('operation.purchase-distribution.items-table')
+    @include('operation.purchase-distribution.summary')
+    @include('operation.purchase-distribution.actions')
 </div>
 
 {{-- 2) تبويب إصدار الفواتير --}}

@@ -22,6 +22,7 @@ class JournalEntry extends Model
     ];
 
     protected $casts = [
+        'entryNo'     => 'integer',
         'entryDate'   => 'date',
         'totalAmount' => 'decimal:2',
         'createdAt'   => 'datetime',

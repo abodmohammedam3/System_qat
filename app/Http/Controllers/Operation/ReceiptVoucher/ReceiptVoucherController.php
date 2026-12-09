@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Operation\ReceiptVoucher;
 
+use App\Helpers\Tafqeet;
 use App\Http\Controllers\Controller;
 use App\Models\Accounting\ReceiptVoucher;
 use App\Services\AccountBalanceService;
@@ -41,11 +42,16 @@ class ReceiptVoucherController extends Controller
             abort(404, 'السند غير موجود.');
         }
 
-        $paymentMethodLabels =
-            ReceiptVoucher::paymentMethodLabels();
+        return view(
+            'operation.accounting.receiptVouchers.print',
+            $this->buildPrintViewData($voucher)
+        );
+    }
 
-        $paymentMethodText =
-            $paymentMethodLabels[(int) $voucher->paymentMethod] ?? '—';
+    private function buildPrintViewData(ReceiptVoucher $voucher): array
+    {
+        $paymentMethodLabels = ReceiptVoucher::paymentMethodLabels();
+        $paymentMethodText = $paymentMethodLabels[(int) $voucher->paymentMethod] ?? '—';
 
         $formattedDate = $voucher->voucherDate
             ? $voucher->voucherDate->locale('ar')->translatedFormat('d F Y')
@@ -56,10 +62,9 @@ class ReceiptVoucherController extends Controller
             ->translatedFormat('d/m/Y H:i');
 
         $companyName = config('app.company_name', 'نظام ERP');
-
         $currencyName = $voucher->currency->coinsName ?? '';
 
-        $amountWords = \App\Helpers\Tafqeet::numberToWords(
+        $amountWords = Tafqeet::numberToWords(
             (float) $voucher->amount,
             $currencyName
         );
@@ -69,22 +74,19 @@ class ReceiptVoucherController extends Controller
             $voucher->entry?->entryNo
         );
 
-        $systemCurrencyCode =
-            ReceiptVoucherService::getSystemCurrencyCode();
+        $systemCurrencyCode = ReceiptVoucherService::getSystemCurrencyCode();
 
-        return view(
-            'operation.accounting.receiptVouchers.print',
-            [
-                'voucher'            => $voucher,
-                'paymentMethodText'  => $paymentMethodText,
-                'formattedDate'      => $formattedDate,
-                'printTime'          => $printTime,
-                'companyName'        => $companyName,
-                'amountWords'        => $amountWords,
-                'balanceBefore'      => $balanceInfo['before'] ?? 0,
-                'balanceAfter'       => $balanceInfo['after'] ?? 0,
-                'systemCurrencyCode' => $systemCurrencyCode,
-            ]
-        );
+        return [
+            'voucher'            => $voucher,
+            'paymentMethodText'  => $paymentMethodText,
+            'formattedDate'      => $formattedDate,
+            'printTime'          => $printTime,
+            'companyName'        => $companyName,
+            'amountWords'        => $amountWords,
+            'balanceBefore'      => $balanceInfo['before'] ?? 0,
+            'balanceAfter'       => $balanceInfo['after'] ?? 0,
+            'systemCurrencyCode' => $systemCurrencyCode,
+            'isPosted'           => (bool) $voucher->is_posted,
+        ];
     }
 }

@@ -106,6 +106,7 @@
                             </label>
 
                             <input type="text"
+                                   inputmode="decimal"
                                    class="form-control"
                                    id="exchangeRate"
                                    readonly

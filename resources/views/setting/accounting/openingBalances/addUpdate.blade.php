@@ -111,9 +111,8 @@
 
             {{-- سعر الصرف (للعرض فقط) --}}
             <td>
-                <input type="number"
-                       step="0.01"
-                       min="0.01"
+                <input type="text"
+                       inputmode="decimal"
                        class="form-control form-control-sm line-rate"
                        value="1.00"
                        readonly
@@ -123,18 +122,16 @@
 
             {{-- مدين --}}
             <td>
-                <input type="number"
-                       step="0.01"
-                       min="0"
+                <input type="text"
+                       inputmode="decimal"
                        class="form-control form-control-sm line-debit"
                        value="0">
             </td>
 
             {{-- دائن --}}
             <td>
-                <input type="number"
-                       step="0.01"
-                       min="0"
+                <input type="text"
+                       inputmode="decimal"
                        class="form-control form-control-sm line-credit"
                        value="0">
             </td>

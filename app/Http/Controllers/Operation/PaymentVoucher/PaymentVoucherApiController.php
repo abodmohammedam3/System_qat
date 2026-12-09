@@ -9,9 +9,11 @@ use App\Http\Resources\Accounting\PaymentVoucherResource;
 use App\Services\AccountBalanceService;
 use App\Services\PaymentVoucherService;
 use App\Support\Permissions;
+use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Validation\ValidationException;
 
@@ -50,6 +52,10 @@ class PaymentVoucherApiController extends Controller
             return $this->fail('السند غير موجود.', 404);
         }
 
+        if ($e instanceof AuthorizationException) {
+            return $this->fail('ليس لديك صلاحية لتنفيذ هذا الإجراء.', 403);
+        }
+
         if ($e instanceof ValidationException) {
             return $this->fail($e->getMessage(), 422, $e->errors());
         }
@@ -62,7 +68,7 @@ class PaymentVoucherApiController extends Controller
             'error'   => $e->getMessage(),
             'file'    => $e->getFile(),
             'line'    => $e->getLine(),
-            'user_id' => auth()->id(),
+            'user_id' => Auth::id(),
             'url'     => request()->fullUrl(),
         ]);
 
@@ -310,11 +316,17 @@ class PaymentVoucherApiController extends Controller
                 $coinsID ? (int) $coinsID : null
             );
 
-            return response()->json([
-                'success' => true,
-                'error'   => $result['error'] ?? false,
-                'type'    => $type,
-                'rows'    => $result['rows'] ?? [],
+            if (! empty($result['error'])) {
+                return $this->fail(
+                    (string) ($result['message'] ?? 'تعذر تحميل بيانات الحسابات.'),
+                    422
+                );
+            }
+
+            return $this->ok([
+                'error' => false,
+                'type'  => $type,
+                'rows'  => $result['rows'] ?? [],
             ]);
 
         } catch (\Throwable $e) {

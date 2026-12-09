@@ -4,20 +4,21 @@ namespace App\Http\Controllers\Operation\PurchaseDistribution;
 
 use App\Http\Controllers\Controller;
 use App\Models\Accounting\CharAccount;
-use App\Models\Purchases\PurchaseInvoice;
-use App\Models\Purchases\Distribution;
-use App\Models\Purchases\DistributionDetail;
+use App\Models\Customer;
 use App\Models\Inventory\InventoryMovement;
 use App\Models\Inventory\InventoryMovementDetail;
-use App\Models\Inventory\Unit;
-use Illuminate\Support\Facades\Log;
 use App\Models\Inventory\Item;
-use App\Models\Customer;
+use App\Models\Inventory\Unit;
+use App\Models\Purchases\Distribution;
+use App\Models\Purchases\DistributionDetail;
+use App\Models\Purchases\PurchaseInvoice;
 use App\Models\Sales\SalesInvoice;
-use App\Services\Sales\SalesInvoiceService;
 use Illuminate\Http\Request;
+use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Validation\ValidationException;
 
 class PurchaseDistributionController extends Controller
@@ -54,13 +55,13 @@ class PurchaseDistributionController extends Controller
         }
         if ($request->filled('supplier')) {
             $term = $request->input('supplier');
-            $q->whereHas('supplierAccount', fn($s) => $s->where('accName', 'like', "%{$term}%"));
+            $q->whereHas('supplierAccount', fn ($s) => $s->where('accName', 'like', "%{$term}%"));
         }
 
         $rows = $q->orderByDesc('purchase_invoice_id')
             ->limit(500)
             ->get()
-            ->map(fn($inv) => [
+            ->map(fn ($inv) => [
                 'id'             => $inv->purchase_invoice_id,
                 'invoice_number' => $inv->invoice_number,
                 'invoice_date'   => optional($inv->invoice_date)->format('Y-m-d'),
@@ -71,7 +72,7 @@ class PurchaseDistributionController extends Controller
         return response()->json(['success' => true, 'data' => $rows]);
     }
 
-     // ============================================================
+    // ============================================================
     // أصناف فاتورة محددة + المفرزات + المتبقي الفعلي للتوزيع
     // ============================================================
     public function items(Request $request, int $id)
@@ -128,15 +129,15 @@ class PurchaseDistributionController extends Controller
                 ->pluck('imd.movement_detail_id')
                 ->toArray();
 
-            if (!empty($newIds)) {
+            if (! empty($newIds)) {
                 $sortedIds = array_merge($sortedIds, $newIds);
                 $allIds    = array_merge($allIds, $newIds);
                 $visited   = array_merge($visited, $newIds);
             }
-        } while (!empty($newIds));
+        } while (! empty($newIds));
 
         // 3) جلب المفرزات
-        $sortedDetails = !empty($sortedIds)
+        $sortedDetails = ! empty($sortedIds)
             ? InventoryMovementDetail::query()
                 ->with(['item', 'type', 'unit'])
                 ->whereIn('movement_detail_id', $sortedIds)
@@ -163,7 +164,7 @@ class PurchaseDistributionController extends Controller
             ->pluck('total', 'movement_detail_id');
 
         // 6) المصروف من كل دفعة (sorting_out)
-        $sortedOut = !empty($detailIds)
+        $sortedOut = ! empty($detailIds)
             ? DB::table('inventory_movement_details as imd')
                 ->join('inventory_movements as im', 'im.movement_id', '=', 'imd.movement_id')
                 ->whereIn('imd.lot_source_detail_id', $detailIds)
@@ -197,7 +198,7 @@ class PurchaseDistributionController extends Controller
                 'sale_price'          => (float) $d->sale_price,
                 'is_sorted'           => in_array($mdId, $sortedIds, true),
             ];
-        })->filter(fn($r) => $r['available'] > 0.000001)->values();
+        })->filter(fn ($r) => $r['available'] > 0.000001)->values();
 
         return response()->json([
             'success' => true,
@@ -210,7 +211,6 @@ class PurchaseDistributionController extends Controller
             'data' => $rows,
         ]);
     }
-
 
     // ============================================================
     // بحث العملاء
@@ -226,14 +226,14 @@ class PurchaseDistributionController extends Controller
         if ($term !== '') {
             $query->where(function ($q) use ($term) {
                 $q->where('CustomersName2', 'like', "%{$term}%")
-                  ->orWhere('CusPhone', 'like', "%{$term}%");
+                    ->orWhere('CusPhone', 'like', "%{$term}%");
             });
         }
 
         $rows = $query->orderBy('CustomersName2')
             ->limit(50)
             ->get()
-            ->map(fn($c) => [
+            ->map(fn ($c) => [
                 'id'    => $c->CustomersID,
                 'code'  => $c->account?->accCode ?? '',
                 'name'  => $c->CustomersName2,
@@ -262,7 +262,7 @@ class PurchaseDistributionController extends Controller
         if ($term !== '') {
             $query->where(function ($q) use ($term) {
                 $q->where('accName', 'like', "%{$term}%")
-                  ->orWhere('accCode', 'like', "%{$term}%");
+                    ->orWhere('accCode', 'like', "%{$term}%");
             });
         }
 
@@ -270,7 +270,7 @@ class PurchaseDistributionController extends Controller
             ->orderBy('accName')
             ->limit(50)
             ->get()
-            ->map(fn($a) => [
+            ->map(fn ($a) => [
                 'id'   => $a->accountID,
                 'code' => $a->accCode ?? '',
                 'name' => $a->accName ?? '',
@@ -285,18 +285,16 @@ class PurchaseDistributionController extends Controller
     public function save(Request $request)
     {
         $validated = $request->validate([
-            'id'                => ['nullable', 'integer', 'exists:distributions,id'],
-            'distribution_date' => ['required', 'date_format:Y-m-d'],
-            'notes'             => ['nullable', 'string', 'max:2000'],
-            'details'           => ['required', 'array', 'min:1'],
+            'id'                           => ['nullable', 'integer', 'exists:distributions,id'],
+            'distribution_date'            => ['required', 'date_format:Y-m-d'],
+            'notes'                        => ['nullable', 'string', 'max:2000'],
+            'details'                      => ['required', 'array', 'min:1'],
             'details.*.movement_detail_id' => ['required', 'integer', 'exists:inventory_movement_details,movement_detail_id'],
             'details.*.customer_id'        => ['required', 'integer', 'exists:customers,CustomersID'],
             'details.*.quantity'           => ['required', 'numeric', 'min:0.000001'],
             'details.*.sale_price'         => ['required', 'numeric', 'min:0'],
-            // نافذة التوزيع: النوع إلزامي، والوحدة افتراضها "حبة"
             'details.*.type_id'            => ['required', 'integer', 'exists:type,id'],
             'details.*.unit_id'            => ['required', 'integer', 'exists:units,UnitID'],
-            // وزن الحبة بالجرام — إلزامي عندما تكون الوحدة "حبة" والوحدات مختلفة
             'details.*.unit_weight'        => ['nullable', 'numeric', 'gt:0'],
         ]);
 
@@ -311,7 +309,7 @@ class PurchaseDistributionController extends Controller
         }
 
         $lock = Cache::lock('distribution_save_lock', 15);
-        if (!$lock->get()) {
+        if (! $lock->get()) {
             return response()->json([
                 'success' => false,
                 'message' => 'عملية حفظ أخرى لتوزيع قيد التنفيذ، يرجى المحاولة بعد قليل.',
@@ -319,27 +317,21 @@ class PurchaseDistributionController extends Controller
         }
 
         try {
-            // معرفات الدفعات المطلوبة (لأقفال الصفوف والتحقق من المتاح)
             $requested = [];
             foreach ($validated['details'] as $row) {
                 $mdId = (int) $row['movement_detail_id'];
                 $requested[$mdId] = true;
             }
 
-            // ملاحظة: النوع والوحدة ووزن الحبة تُخزّن الآن في أعمدة حقيقية
-            // بجدول distribution_details (انظر التهجير 2026_11_25_000002)
-            // — لم نعد نشفرها داخل حقل notes.
             $notesToStore = $validated['notes'] ?? null;
 
             return DB::transaction(function () use ($validated, $existing, $isUpdate, $requested, $notesToStore) {
-                // قفل صفوف تفاصيل حركات المخزون المعنية لمنع التضارب
                 $movementDetails = InventoryMovementDetail::with(['movement', 'item'])
                     ->whereIn('movement_detail_id', array_keys($requested))
                     ->lockForUpdate()
                     ->get()
                     ->keyBy('movement_detail_id');
 
-                // تحديد فاتورة الشراء الجذرية لكل الدفعات دفعةً واحدة (إصلاح N+1)
                 $rootMap = $this->resolveRootPurchaseInvoiceIds(array_keys($requested));
                 $rootInvoices = [];
                 foreach (array_keys($requested) as $mdId) {
@@ -354,14 +346,11 @@ class PurchaseDistributionController extends Controller
                     $rootInvoices[$mdId] = $rootId;
                 }
 
-                // تحميل الوحدات المستخدمة دفعة واحدة (للتحويل الخادمي)
                 $unitIds = collect($validated['details'])->pluck('unit_id')
                     ->merge($movementDetails->pluck('unit_id'))
                     ->filter()->unique()->values();
                 $unitsById = Unit::whereIn('UnitID', $unitIds)->get()->keyBy('UnitID');
 
-                // تجهيز الصفوف: التحويل من الوحدة المختارة إلى وحدة الدفعة
-                // (bcmath بدقة 6 منازل — الحد السماح 0.000001)
                 $rowsPrepared = [];
                 $requestedBase = [];
                 foreach ($validated['details'] as $row) {
@@ -390,11 +379,10 @@ class PurchaseDistributionController extends Controller
                     ->lockForUpdate();
 
                 if ($existing) {
-                    $query->where('distribution_id', '!=', $existing->id);
+                    $query->where('distribution_id', '!=', $existing->getKey());
                 }
                 $alreadyDistributed = $query->groupBy('movement_detail_id')->pluck('total', 'movement_detail_id');
 
-                // حماية الصفوف المفوترة بالفعل في نفس هذا التوزيع
                 $existingInvoicedDetails = $existing
                     ? $existing->details()->whereNotNull('sales_invoice_id')->get()
                     : collect();
@@ -410,9 +398,9 @@ class PurchaseDistributionController extends Controller
                     $invoicedInThis = (float) $existingInvoicedDetails->where('movement_detail_id', $mdId)->sum('quantity_base');
 
                     $available = (float) $source->quantity
-                               - (float) ($alreadyDistributed[$mdId] ?? 0)
-                               - (float) ($sortedOutQty[$mdId] ?? 0)
-                               - $invoicedInThis;
+                        - (float) ($alreadyDistributed[$mdId] ?? 0)
+                        - (float) ($sortedOutQty[$mdId] ?? 0)
+                        - $invoicedInThis;
 
                     if ($qtyBaseTotal > $available + 0.000001) {
                         $itemName = $source->item?->itemName2 ?? 'الصنف';
@@ -425,14 +413,11 @@ class PurchaseDistributionController extends Controller
                 if ($existing) {
                     $distribution = $existing;
 
-                    $updateData = [
+                    $distribution->update([
                         'distribution_date' => $validated['distribution_date'],
                         'notes'             => $notesToStore,
-                    ];
+                    ]);
 
-                    $distribution->update($updateData);
-
-                    // حذف الصفوف غير المفوترة فقط للحفاظ على الصفوف المفوترة وفواتير المبيعات الصادرة
                     $distribution->details()->whereNull('sales_invoice_id')->delete();
                 } else {
                     $distribution = Distribution::create([
@@ -440,9 +425,11 @@ class PurchaseDistributionController extends Controller
                         'distribution_date' => $validated['distribution_date'],
                         'status'            => Distribution::STATUS_DRAFT,
                         'notes'             => $notesToStore,
-                        'created_by'        => auth()->id(),
+                        'created_by'        => Auth::id(),
                     ]);
                 }
+
+                $distributionKey = $distribution->getKey();
 
                 foreach ($rowsPrepared as $p) {
                     $row    = $p['row'];
@@ -451,12 +438,11 @@ class PurchaseDistributionController extends Controller
                     $salePrice = (float) ($row['sale_price'] ?? $source->sale_price ?? 0);
 
                     DistributionDetail::create([
-                        'distribution_id'     => $distribution->id,
+                        'distribution_id'     => $distributionKey,
                         'purchase_invoice_id' => $rootInvoices[$mdId],
                         'movement_id'         => $source->movement_id,
                         'movement_detail_id'  => $mdId,
                         'customer_id'         => (int) $row['customer_id'],
-                        // أعمدة نافذة التوزيع الحقيقية
                         'type_id'             => (int) $row['type_id'],
                         'unit_id'             => (int) $row['unit_id'],
                         'unit_weight'         => $p['unit_weight'] !== null ? (float) $p['unit_weight'] : null,
@@ -468,10 +454,8 @@ class PurchaseDistributionController extends Controller
                     ]);
                 }
 
-                // حركة التوزيع الفعلية (الخصم من المخزن بوحدة الدفعة)
                 $this->syncDistributionMovement($distribution);
 
-                // تسجيل الحدث في سجل التتبع
                 $distribution->log(
                     $isUpdate ? 'updated' : 'created',
                     $isUpdate ? "تم تحديث التوزيع {$distribution->code}" : "تم إنشاء التوزيع {$distribution->code}",
@@ -481,12 +465,10 @@ class PurchaseDistributionController extends Controller
                 return response()->json([
                     'success' => true,
                     'message' => $isUpdate ? 'تم تحديث التوزيع.' : 'تم حفظ التوزيع.',
-                    'id'      => $distribution->id,
+                    'id'      => $distributionKey,
                     'code'    => $distribution->code,
                 ]);
             });
-        } catch (\Throwable $e) {
-            throw $e;
         } finally {
             $lock->release();
         }
@@ -494,60 +476,46 @@ class PurchaseDistributionController extends Controller
 
     // ============================================================
     // التحويل الخادمي للوحدات (bcmath بدقة 6 منازل)
-    // المرجع الآن: حقل نوع الوحدة (unit_type) من شاشة الوحدات —
-    // وليس التعرف الاسمي على أسماء ثابتة (كان يفشل لأي اسم خارج القائمة):
-    //   - weight       : conversion_factor = عدد الجرامات للوحدة الواحدة
-    //   - counting     : وزن الحبة المُدخل في صف التوزيع (unit_weight)
-    //   - unclassified : لا تشارك في أي تحويل (تُرفض برسالة راجع المدير)
     // ============================================================
-
-    /**
-     * معامل الوحدة بالجرام حسب نوعها المُخزن.
-     * weight=conversion_factor، counting=وزن الحبة المُدخل (إلزامي)،
-     * unclassified=null (تحويل مرفوض).
-     * @return string|null null عند الحاجة لوزن حبة غير مُدخَل أو وحدة غير مصنفة أو معامل غير صالح
-     */
     private function unitFactorGrams(?Unit $unit, ?string $pieceWeightGrams): ?string
     {
-        if (!$unit) return null;
+        if (! $unit) {
+            return null;
+        }
 
-        // وحدة عدّ: الوزن الفعلي يأتي من صف التوزيع (unit_weight بالجرام)
         if ($unit->isCounting()) {
             return ($pieceWeightGrams !== null && bccomp($pieceWeightGrams, '0', 6) > 0)
                 ? $pieceWeightGrams
                 : null;
         }
 
-        // وحدة وزن: معامل التحويل المخزن = عدد الجرامات في الوحدة الواحدة
         if ($unit->isWeight()) {
             $f = $unit->factor();
             return $f > 0 ? number_format($f, 4, '.', '') : null;
         }
 
-        // غير مصنفة: تحويل مرفوض — يجب تصنيفها في شاشة الوحدات أولاً
         return null;
     }
 
     /**
-     * تحويل كمية صف التوزيع من الوحدة المختارة إلى وحدة الدفعة + التكلفة للوحدة المختارة.
-     *
+     * @param  Collection<int|string, Unit>  $unitsById
      * @return array{quantity:string, quantity_base:string, unit_cost:string, unit_weight:?string}
      */
-    private function convertRowQuantity(InventoryMovementDetail $source, array $row, $unitsById): array
+    private function convertRowQuantity(InventoryMovementDetail $source, array $row, Collection $unitsById): array
     {
         $qty      = (float) $row['quantity'];
         $qtyStr   = number_format($qty, 6, '.', '');
         $chosenId = (int) $row['unit_id'];
         $batchId  = $source->unit_id !== null ? (int) $source->unit_id : null;
         $pieceW   = isset($row['unit_weight']) && $row['unit_weight'] !== null && (float) $row['unit_weight'] > 0
-                  ? number_format((float) $row['unit_weight'], 6, '.', '')
-                  : null;
+            ? number_format((float) $row['unit_weight'], 6, '.', '')
+            : null;
 
         $chosenUnit = $unitsById->get($chosenId);
         $storedWeight = ($chosenUnit && $chosenUnit->isCounting())
-                      ? $pieceW : null;
+            ? $pieceW
+            : null;
 
-        // نفس وحدة الدفعة → تحويل 1:1 (بما فيها حبة←حبة)
         if ($batchId === null || $chosenId === $batchId) {
             return [
                 'quantity'      => $qtyStr,
@@ -590,7 +558,6 @@ class PurchaseDistributionController extends Controller
             ]);
         }
 
-        // التكلفة لكل وحدة مختارة = تكلفة وحدة الدفعة × (الكمية الأساسية / الكمية المختارة)
         $unitCostBase = (float) ($source->unit_cost ?? 0);
         $unitCostChosen = '0';
         if ($unitCostBase > 0 && bccomp($qtyStr, '0', 6) > 0) {
@@ -609,15 +576,12 @@ class PurchaseDistributionController extends Controller
         ];
     }
 
-    /**
-     * إعادة حساب الكمية الأساسية (بوحدة الدفعة) لصف توزيع قائم عند تغيير
-     * كميته من شاشة تعديل بيانات العميل — نفس معادلة convertRowQuantity:
-     * الكمية الأساسية = الكمية × جرامات الوحدة المختارة ÷ جرامات وحدة الدفعة.
-     */
     private function recomputeBaseForDetail(DistributionDetail $detail, float $newQty): float
     {
         $md = $detail->movementDetail;
-        if (!$md) return round($newQty, 6);
+        if (! $md) {
+            return round($newQty, 6);
+        }
 
         $batchUnitId  = $md->unit_id !== null ? (int) $md->unit_id : null;
         $chosenUnitId = $detail->unit_id !== null ? (int) $detail->unit_id : $batchUnitId;
@@ -635,7 +599,6 @@ class PurchaseDistributionController extends Controller
         $gramsBatch  = $this->unitFactorGrams($units->get($batchUnitId), $pieceW);
 
         if ($gramsChosen === null || $gramsBatch === null || bccomp($gramsBatch, '0', 6) === 0) {
-            // تحويل غير ممكن (وحدة غير مصنفة/بلا معامل) — الاعتماد على القيمة المخزنة
             return (float) $detail->quantity_base > 0
                 ? (float) $detail->quantity_base
                 : round($newQty, 6);
@@ -649,16 +612,15 @@ class PurchaseDistributionController extends Controller
     }
 
     // ============================================================
-    // حركة التوزيع الفعلية (الخصم من المخزن) — تُبنى داخل نفس
-    // معاملة الحفظ، بكمية وحدة الدفعة (quantity_base)، وتُعاد
-    // بناؤها مع كل تحديث لتطابق الصفوف الحالية.
+    // حركة التوزيع الفعلية (الخصم من المخزن)
     // ============================================================
     protected function syncDistributionMovement(Distribution $distribution): void
     {
-        $this->deleteDistributionMovement($distribution->id);
+        $distId = (int) $distribution->getKey();
+        $this->deleteDistributionMovement($distId);
 
         $details = DistributionDetail::query()
-            ->where('distribution_id', $distribution->id)
+            ->where('distribution_id', $distId)
             ->with('movementDetail')
             ->get();
 
@@ -666,13 +628,14 @@ class PurchaseDistributionController extends Controller
             return;
         }
 
-        $lastMovement = InventoryMovement::lockForUpdate()
-            ->orderBy('movement_id', 'desc')
+        $lastMovement = InventoryMovement::query()
+            ->lockForUpdate()
+            ->orderByDesc('movement_id')
             ->first();
         $nextNumber = $lastMovement ? ((int) $lastMovement->display_id + 1) : 1;
 
         $warehouseId = $details->first()?->movementDetail?->warehouse_id;
-        if (!$warehouseId) {
+        if (! $warehouseId) {
             throw ValidationException::withMessages([
                 'details' => 'لا يمكن إنشاء حركة التوزيع: الصفوف بلا مخزن.',
             ]);
@@ -687,7 +650,7 @@ class PurchaseDistributionController extends Controller
             'warehouse_id'    => (int) $warehouseId,
             'statement'       => 'خصم توزيع أصناف — توزيع رقم ' . $distribution->code,
             'source_type'     => InventoryMovement::SOURCE_DISTRIBUTION,
-            'source_id'       => $distribution->id,
+            'source_id'       => $distId,
             'total'           => 0,
         ]);
 
@@ -696,23 +659,20 @@ class PurchaseDistributionController extends Controller
         foreach ($details as $d) {
             $md = $d->movementDetail;
 
-            if (!$md) {
+            if (! $md) {
                 throw ValidationException::withMessages([
-                    'details' => "صف التوزيع رقم {$d->id} غير مرتبط بحركة مخزون صحيحة.",
+                    'details' => "صف التوزيع رقم {$d->getKey()} غير مرتبط بحركة مخزون صحيحة.",
                 ]);
             }
 
-            // الخصم بوحدة الدفعة (وحدة المخزون)
-            $qtyBase  = (float) $d->quantity_base > 0 ? (float) $d->quantity_base : (float) $d->quantity;
-            $unitCost = (float) ($md->unit_cost ?? 0);
+            $qtyBase   = (float) $d->quantity_base > 0 ? (float) $d->quantity_base : (float) $d->quantity;
+            $unitCost  = (float) ($md->unit_cost ?? 0);
             $lineTotal = round($qtyBase * $unitCost, 6);
 
             InventoryMovementDetail::create([
                 'movement_id'          => $movement->movement_id,
                 'item_id'              => $md->item_id,
-                // مطابقة نوع الدفعة الأصلية حتى تُخصم الكمية من نفس مجموعة الدفعة في أرصدة المخزن
                 'type_id'              => $md->type_id,
-                // وحدة المخزون = وحدة الدفعة الأصلية
                 'unit_id'              => $md->unit_id,
                 'code'                 => $md->code,
                 'warehouse_id'         => $md->warehouse_id,
@@ -731,7 +691,6 @@ class PurchaseDistributionController extends Controller
         $movement->save();
     }
 
-    /** حذف حركة التوزيع المرتبطة (تُستدعى عند إعادة البناء وعند الحذف) */
     protected function deleteDistributionMovement(int $distributionId): void
     {
         $movements = InventoryMovement::query()
@@ -746,12 +705,8 @@ class PurchaseDistributionController extends Controller
     }
 
     /**
-     * تحديد فاتورة الشراء الجذرية لكل دفعة دفعةً واحدة (بدون N+1).
-     * يسير سلسلة lot_source_detail_id صعوداً مستوىً في كل استعلام حتى
-     * حركة مصدرها فاتورة شراء — عدد الاستعلامات = عمق السلسلة + 1.
-     *
-     * @param  array $mdIds معرفات تفاصيل حركات المخزون
-     * @return array<int,int|null> mdId → purchase_invoice_id أو null
+     * @param  array<int, int|string>  $mdIds
+     * @return array<int, int|null>
      */
     private function resolveRootPurchaseInvoiceIds(array $mdIds): array
     {
@@ -776,7 +731,7 @@ class PurchaseDistributionController extends Controller
             foreach ($pendingMap as $nodeId => $origIds) {
                 $current = $loaded->get($nodeId);
 
-                if (!$current) {
+                if (! $current) {
                     foreach ($origIds as $origId) {
                         $result[$origId] = null;
                     }
@@ -792,7 +747,7 @@ class PurchaseDistributionController extends Controller
                     continue;
                 }
 
-                if (!$current->lot_source_detail_id) {
+                if (! $current->lot_source_detail_id) {
                     foreach ($origIds as $origId) {
                         $result[$origId] = null;
                     }
@@ -805,7 +760,7 @@ class PurchaseDistributionController extends Controller
                 }
             }
 
-            if (!$nextLevel) {
+            if (! $nextLevel) {
                 $pendingMap = [];
                 break;
             }
@@ -823,7 +778,6 @@ class PurchaseDistributionController extends Controller
             $pendingMap = $nextLevel;
         }
 
-        // ما تبقى بعد استنفاد العمق (سلسلة دائرية أو عميقة جداً)
         foreach ($pendingMap as $origIds) {
             foreach ($origIds as $origId) {
                 $result[$origId] = null;
@@ -848,8 +802,8 @@ class PurchaseDistributionController extends Controller
             'details.movementDetail.unit',
         ])->findOrFail($id);
 
-        $rows = $dist->details->map(fn($d) => [
-            'id'                  => $d->id,
+        $rows = $dist->details->map(fn ($d) => [
+            'id'                  => $d->getKey(),
             'movement_detail_id'  => $d->movement_detail_id,
             'movement_id'         => $d->movement_id,
             'purchase_invoice_id' => $d->purchase_invoice_id,
@@ -858,7 +812,6 @@ class PurchaseDistributionController extends Controller
             'customer_name'       => $d->customer?->CustomersName2,
             'customer_phone'      => $d->customer?->CusPhone,
             'item_name'           => $d->movementDetail?->item?->itemName2 ?? '—',
-            // النوع والوحدة من صف التوزيع (نافذة التوزيع) مع مرجع قديم للصفوف السابقة
             'type_id'             => $d->type_id,
             'type_name'           => $d->type?->name ?? $d->movementDetail?->type?->name ?? '—',
             'unit_id'             => $d->unit_id,
@@ -889,9 +842,7 @@ class PurchaseDistributionController extends Controller
         }
 
         $cleanNotes = $dist->notes;
-        // ملاحظات قديمة كانت تُشفّر البيانات داخل JSON (_unit_meta) — نستخرج النص فقط للعرض.
-        // البيانات الجديدة تُخزّن في أعمدة distribution_details الحقيقية.
-        if (!empty($cleanNotes) && str_starts_with(trim($cleanNotes), '{')) {
+        if (! empty($cleanNotes) && str_starts_with(trim($cleanNotes), '{')) {
             $decoded = json_decode($cleanNotes, true);
             if (is_array($decoded) && isset($decoded['_unit_meta'])) {
                 $cleanNotes = $decoded['text'] ?? null;
@@ -901,7 +852,7 @@ class PurchaseDistributionController extends Controller
         return response()->json([
             'success' => true,
             'header'  => [
-                'id'                => $dist->id,
+                'id'                => $dist->getKey(),
                 'code'              => $dist->code,
                 'distribution_date' => optional($dist->distribution_date)->format('Y-m-d'),
                 'status'            => $dist->status,
@@ -926,6 +877,7 @@ class PurchaseDistributionController extends Controller
     public function destroy(int $id)
     {
         $dist = Distribution::with('details')->findOrFail($id);
+        $distId = (int) $dist->getKey();
 
         if ($dist->status === Distribution::STATUS_INVOICED || $dist->details()->whereNotNull('sales_invoice_id')->exists()) {
             return response()->json([
@@ -936,7 +888,7 @@ class PurchaseDistributionController extends Controller
 
         DB::beginTransaction();
         try {
-            $this->deleteDistributionMovement($dist->id);
+            $this->deleteDistributionMovement($distId);
             $dist->details()->delete();
             $dist->delete();
 
@@ -978,7 +930,7 @@ class PurchaseDistributionController extends Controller
             $q->where('code', 'like', '%' . $request->input('search') . '%');
         }
         if ($request->filled('customer_id')) {
-            $q->whereHas('details', fn($d) => $d->where('customer_id', (int) $request->input('customer_id')));
+            $q->whereHas('details', fn ($d) => $d->where('customer_id', (int) $request->input('customer_id')));
         }
 
         $rows = $q->orderByDesc('id')
@@ -999,7 +951,7 @@ class PurchaseDistributionController extends Controller
                 }
 
                 return [
-                    'id'                => $d->id,
+                    'id'                => $d->getKey(),
                     'code'              => $d->code,
                     'distribution_date' => optional($d->distribution_date)->format('Y-m-d'),
                     'status'            => $d->status,
@@ -1051,15 +1003,15 @@ class PurchaseDistributionController extends Controller
         $distributions = Distribution::query()
             ->with(['details' => function ($q) use ($customerId) {
                 $q->where('customer_id', $customerId)
-                  ->whereNull('sales_invoice_id')
-                  ->with([
-                      'type',
-                      'unit',
-                      'purchaseInvoice.coin',
-                      'movementDetail.item',
-                      'movementDetail.type',
-                      'movementDetail.unit',
-                  ]);
+                    ->whereNull('sales_invoice_id')
+                    ->with([
+                        'type',
+                        'unit',
+                        'purchaseInvoice.coin',
+                        'movementDetail.item',
+                        'movementDetail.type',
+                        'movementDetail.unit',
+                    ]);
             }])
             ->whereHas('details', function ($q) use ($customerId) {
                 $q->where('customer_id', $customerId)->whereNull('sales_invoice_id');
@@ -1083,12 +1035,12 @@ class PurchaseDistributionController extends Controller
                 'code'          => $coinCode,
                 'exchange_rate' => $exchangeRate,
             ],
-            'data' => $distributions->map(fn($d) => [
-                'id'                => $d->id,
+            'data' => $distributions->map(fn ($d) => [
+                'id'                => $d->getKey(),
                 'code'              => $d->code,
                 'distribution_date' => optional($d->distribution_date)->format('Y-m-d'),
-                'details' => $d->details->map(fn($row) => [
-                    'id'             => $row->id,
+                'details'           => $d->details->map(fn ($row) => [
+                    'id'             => $row->getKey(),
                     'invoice_number' => $row->purchaseInvoice?->invoice_number,
                     'item_name'      => $row->movementDetail?->item?->itemName2 ?? '—',
                     'type_name'      => $row->type?->name ?? $row->movementDetail?->type?->name ?? '—',
@@ -1129,11 +1081,15 @@ class PurchaseDistributionController extends Controller
             ])
             ->where('customer_id', $customerId);
 
-        if ($filter === 'invoiced')     $q->whereNotNull('sales_invoice_id');
-        if ($filter === 'not_invoiced') $q->whereNull('sales_invoice_id');
+        if ($filter === 'invoiced') {
+            $q->whereNotNull('sales_invoice_id');
+        }
+        if ($filter === 'not_invoiced') {
+            $q->whereNull('sales_invoice_id');
+        }
 
-        $rows = $q->orderByDesc('id')->get()->map(fn($d) => [
-            'id'             => $d->id,
+        $rows = $q->orderByDesc('id')->get()->map(fn ($d) => [
+            'id'             => $d->getKey(),
             'distribution'   => $d->distribution?->code,
             'dist_date'      => optional($d->distribution?->distribution_date)->format('Y-m-d'),
             'dist_status'    => $d->distribution?->status,
@@ -1207,22 +1163,20 @@ class PurchaseDistributionController extends Controller
         }
 
         if ($supplier !== '') {
-            $query->whereHas('supplierAccount', fn($s) =>
-                $s->where('accName', 'like', "%{$supplier}%"));
+            $query->whereHas('supplierAccount', fn ($s) => $s->where('accName', 'like', "%{$supplier}%"));
         }
 
         if ($q !== '') {
             $query->where(function ($sub) use ($q) {
                 $sub->where('invoice_number', 'like', "%{$q}%")
-                    ->orWhereHas('supplierAccount', fn($s) =>
-                        $s->where('accName', 'like', "%{$q}%"));
+                    ->orWhereHas('supplierAccount', fn ($s) => $s->where('accName', 'like', "%{$q}%"));
             });
         }
 
         $rows = $query->orderByDesc('purchase_invoice_id')
             ->limit(100)
             ->get()
-            ->map(fn($i) => [
+            ->map(fn ($i) => [
                 'id'       => $i->purchase_invoice_id,
                 'number'   => $i->invoice_number,
                 'date'     => optional($i->invoice_date)->format('Y-m-d'),
@@ -1258,8 +1212,8 @@ class PurchaseDistributionController extends Controller
             ->where('purchase_invoice_id', $invoiceId)
             ->orderByDesc('id')
             ->get()
-            ->map(fn($d) => [
-                'id'             => $d->id,
+            ->map(fn ($d) => [
+                'id'             => $d->getKey(),
                 'distribution'   => $d->distribution?->code,
                 'dist_date'      => optional($d->distribution?->distribution_date)->format('Y-m-d'),
                 'dist_status'    => $d->distribution?->status,
@@ -1292,7 +1246,9 @@ class PurchaseDistributionController extends Controller
             $totalSale      += $r['total_sale'];
             $itemsSet->push($r['item_name']);
             $customersSet->push($r['customer_id']);
-            if (! $r['is_invoiced']) $notInvoicedCount++;
+            if (! $r['is_invoiced']) {
+                $notInvoicedCount++;
+            }
         }
 
         return response()->json([
@@ -1332,6 +1288,7 @@ class PurchaseDistributionController extends Controller
             'payment_account_id' => ['nullable', 'integer'],
             'statement'          => ['nullable', 'string', 'max:500'],
             'reference'          => ['nullable', 'string', 'max:100'],
+            'invoice_date'       => ['nullable', 'date_format:Y-m-d'],
         ]);
 
         $customerId      = (int) $validated['customer_id'];
@@ -1349,6 +1306,7 @@ class PurchaseDistributionController extends Controller
                     'payment_account_id' => $validated['payment_account_id'] ?? null,
                     'statement'          => $validated['statement'] ?? null,
                     'reference'          => $validated['reference'] ?? null,
+                    'invoice_date'       => $validated['invoice_date'] ?? null,
                 ]
             );
 
@@ -1382,8 +1340,9 @@ class PurchaseDistributionController extends Controller
                 'customer_id'      => $customerId,
                 'distribution_ids' => $distributionIds,
                 'payment_method'   => $paymentMethod,
-                'user_id'          => auth()->id(),
+                'user_id'          => Auth::id(),
             ]);
+
             return response()->json([
                 'success' => false,
                 'message' => 'فشل إصدار الفاتورة: ' . $e->getMessage(),
@@ -1410,12 +1369,12 @@ class PurchaseDistributionController extends Controller
         Customer::findOrFail($customerId);
 
         $deletedIds = collect($validated['deleted_ids'] ?? [])
-            ->map(fn($v) => (int) $v)
+            ->map(fn ($v) => (int) $v)
             ->unique()
             ->values();
 
         $updatedItems = collect($validated['items'] ?? [])
-            ->reject(fn($row) => $deletedIds->contains((int) $row['id']))
+            ->reject(fn ($row) => $deletedIds->contains((int) $row['id']))
             ->values();
 
         $allTargetIds = $updatedItems->pluck('id')
@@ -1439,8 +1398,7 @@ class PurchaseDistributionController extends Controller
             ], 422);
         }
 
-        // حماية الصفوف المفوترة (ثغرة 4): منع تعديل أو حذف أي صف مفوتر
-        $invoicedDetails = $existingDetails->filter(fn($d) => $d->sales_invoice_id !== null || $d->invoiced_at !== null);
+        $invoicedDetails = $existingDetails->filter(fn ($d) => $d->sales_invoice_id !== null || $d->invoiced_at !== null);
         if ($invoicedDetails->isNotEmpty()) {
             return response()->json([
                 'success' => false,
@@ -1450,8 +1408,6 @@ class PurchaseDistributionController extends Controller
 
         $involvedMdIds = $existingDetails->pluck('movement_detail_id')->unique()->values()->all();
 
-        // المقارنة بوحدة الدفعة (quantity_base) — كانت تستخدم quantity (الوحدة المختارة)
-        // فتختل عند توزيع بوحدات مختلفة عن وحدة الدفعة
         $baseExpr = 'CASE WHEN quantity_base > 0 THEN quantity_base ELSE quantity END';
 
         $currentInThisDistByMd = DistributionDetail::query()
@@ -1460,7 +1416,7 @@ class PurchaseDistributionController extends Controller
             ->select('movement_detail_id', DB::raw("SUM({$baseExpr}) as total"))
             ->groupBy('movement_detail_id')
             ->pluck('total', 'movement_detail_id')
-            ->map(fn($v) => (float) $v)
+            ->map(fn ($v) => (float) $v)
             ->toArray();
 
         $otherDistByMd = DistributionDetail::query()
@@ -1470,7 +1426,7 @@ class PurchaseDistributionController extends Controller
             ->select('movement_detail_id', DB::raw("SUM({$baseExpr}) as total"))
             ->groupBy('movement_detail_id')
             ->pluck('total', 'movement_detail_id')
-            ->map(fn($v) => (float) $v)
+            ->map(fn ($v) => (float) $v)
             ->toArray();
 
         $sortedOutByMd = DB::table('inventory_movement_details as imd')
@@ -1480,7 +1436,7 @@ class PurchaseDistributionController extends Controller
             ->select('imd.lot_source_detail_id', DB::raw('SUM(imd.quantity) as total'))
             ->groupBy('imd.lot_source_detail_id')
             ->pluck('total', 'lot_source_detail_id')
-            ->map(fn($v) => (float) $v)
+            ->map(fn ($v) => (float) $v)
             ->toArray();
 
         $newInThisDistByMd = $currentInThisDistByMd;
@@ -1496,7 +1452,6 @@ class PurchaseDistributionController extends Controller
             }
         }
 
-        // تحضير الكميات الأساسية الجديدة للصفوف المعدلة (تحويل الوحدة المختارة → وحدة الدفعة)
         $newBaseByDetailId = [];
         foreach ($updatedItems as $row) {
             $detail = $existingDetails->get((int) $row['id']);
@@ -1521,7 +1476,9 @@ class PurchaseDistributionController extends Controller
 
         foreach ($newInThisDistByMd as $mdId => $newQtyInDist) {
             $md = $movementDetails->get($mdId);
-            if (!$md) continue;
+            if (! $md) {
+                continue;
+            }
 
             $batchQty       = (float) $md->quantity;
             $otherDistQty   = (float) ($otherDistByMd[$mdId] ?? 0.0);
@@ -1559,14 +1516,11 @@ class PurchaseDistributionController extends Controller
                         'quantity'      => $newQty,
                         'quantity_base' => $newBase,
                         'sale_price'    => $newPrice,
-                        // إعادة حساب الإجمالي — كان يبقى بقيمة قديمة بعد تعديل الكمية/السعر
                         'total'         => round($newQty * $newPrice, 6),
                     ]);
                 }
             }
 
-            // إعادة بناء حركة التوزيع لتطابق الصفوف الحالية — كانت تبقى
-            // بالكميات القديمة بعد التعديل فتخالف أرصدة المخزن
             $this->syncDistributionMovement($distribution);
 
             $remainingDetailsCount = DistributionDetail::where('distribution_id', $distributionId)->count();
@@ -1586,7 +1540,7 @@ class PurchaseDistributionController extends Controller
                     $distribution->update([
                         'status'      => Distribution::STATUS_INVOICED,
                         'invoiced_at' => $distribution->invoiced_at ?? now(),
-                        'invoiced_by' => $distribution->invoiced_by ?? auth()->id(),
+                        'invoiced_by' => $distribution->invoiced_by ?? Auth::id(),
                     ]);
                 } elseif ($unInvoicedCount > 0 && $distribution->status === Distribution::STATUS_INVOICED) {
                     $distribution->update([
@@ -1597,7 +1551,6 @@ class PurchaseDistributionController extends Controller
                 }
             }
 
-            // تسجيل التحديث في سجل التتبع
             $distribution->log(
                 'updated',
                 "تم تحديث بيانات العميل #{$customerId} في التوزيع {$distribution->code}",
@@ -1622,8 +1575,8 @@ class PurchaseDistributionController extends Controller
     public function distributionsForInvoice()
     {
         $distributions = Distribution::query()
-            ->with(['details' => fn($q) => $q->whereNull('sales_invoice_id')])
-            ->whereHas('details', fn($q) => $q->whereNull('sales_invoice_id'))
+            ->with(['details' => fn ($q) => $q->whereNull('sales_invoice_id')])
+            ->whereHas('details', fn ($q) => $q->whereNull('sales_invoice_id'))
             ->orderByDesc('id')
             ->get()
             ->map(function ($d) {
@@ -1634,7 +1587,7 @@ class PurchaseDistributionController extends Controller
                     $totalSale += (float) $r->quantity * (float) $r->sale_price;
                 }
                 return [
-                    'id'              => $d->id,
+                    'id'              => $d->getKey(),
                     'code'            => $d->code,
                     'date'            => optional($d->distribution_date)->format('Y-m-d'),
                     'status'          => $d->status,
@@ -1656,10 +1609,10 @@ class PurchaseDistributionController extends Controller
         $dist = Distribution::with([
             'details' => function ($q) {
                 $q->whereNull('sales_invoice_id')
-                  ->with([
-                      'customer.account',
-                      'movementDetail.unit',
-                  ]);
+                    ->with([
+                        'customer.account',
+                        'movementDetail.unit',
+                    ]);
             },
         ])->findOrFail($id);
 
@@ -1693,9 +1646,9 @@ class PurchaseDistributionController extends Controller
         })->values();
 
         return response()->json([
-            'success' => true,
+            'success'      => true,
             'distribution' => [
-                'id'   => $dist->id,
+                'id'   => $dist->getKey(),
                 'code' => $dist->code,
                 'date' => optional($dist->distribution_date)->format('Y-m-d'),
             ],
@@ -1766,13 +1719,12 @@ class PurchaseDistributionController extends Controller
             $sortedOutQty = (float) ($sortedOutByMD[$d->movement_detail_id] ?? 0);
             $convertedQty = (float) ($convertedByMD[$d->movement_detail_id] ?? 0);
 
-            // الكمية الإضافية المتاحة لهذا التوزيع بعد خصم التوزيعات الأخرى والفرز الخارج
             $selfBaseQty = (float) ($d->quantity_base > 0 ? $d->quantity_base : $d->quantity);
             $extraAvailableInBatch = max(0.0, $batchQty - $otherDistQty - $sortedOutQty - $selfBaseQty);
             $isInvoiced = $d->sales_invoice_id !== null || $d->invoiced_at !== null;
 
             return [
-                'id'                 => $d->id,
+                'id'                 => $d->getKey(),
                 'movement_detail_id' => $d->movement_detail_id,
                 'invoice_number'     => $d->purchaseInvoice?->invoice_number,
                 'coin_id'            => $d->purchaseInvoice?->coin_id,
@@ -1826,8 +1778,8 @@ class PurchaseDistributionController extends Controller
             ->with('user:id,name')
             ->orderByDesc('id')
             ->get()
-            ->map(fn($l) => [
-                'id'          => $l->id,
+            ->map(fn ($l) => [
+                'id'          => $l->getKey(),
                 'action'      => $l->action,
                 'description' => $l->description,
                 'user'        => $l->user?->name ?? '—',
@@ -1844,23 +1796,31 @@ class PurchaseDistributionController extends Controller
     public function itemSummary(Request $request)
     {
         $itemId = (int) $request->input('item_id');
-        $item   = Item::find($itemId);
+        if ($itemId <= 0) {
+            return response()->json([
+                'success' => false,
+                'message' => 'يرجى تحديد صنف صحيح.',
+                'data'    => [],
+            ], 422);
+        }
+
+        $item = Item::find($itemId);
 
         $details = DistributionDetail::query()
             ->with(['distribution', 'customer', 'movementDetail.unit', 'purchaseInvoice'])
-            ->whereHas('movementDetail', fn($q) => $q->where('item_id', $itemId))
+            ->whereHas('movementDetail', fn ($q) => $q->where('item_id', $itemId))
             ->orderByDesc('id')
             ->limit(100)
             ->get()
-            ->map(fn($d) => [
-                'id'             => $d->id,
-                'distribution'   => $d->distribution?->code,
-                'dist_date'      => optional($d->distribution?->distribution_date)->format('Y-m-d'),
-                'customer'       => $d->customer?->CustomersName2 ?? '—',
-                'quantity'       => (float) $d->quantity,
-                'unit'           => $d->movementDetail?->unit?->UnitName ?? '—',
-                'sale_price'     => (float) $d->sale_price,
-                'is_invoiced'    => $d->sales_invoice_id !== null,
+            ->map(fn ($d) => [
+                'id'           => $d->getKey(),
+                'distribution' => $d->distribution?->code,
+                'dist_date'    => optional($d->distribution?->distribution_date)->format('Y-m-d'),
+                'customer'     => $d->customer?->CustomersName2 ?? '—',
+                'quantity'     => (float) $d->quantity,
+                'unit'         => $d->movementDetail?->unit?->UnitName ?? '—',
+                'sale_price'   => (float) $d->sale_price,
+                'is_invoiced'  => $d->sales_invoice_id !== null,
             ]);
 
         return response()->json([
@@ -1881,11 +1841,11 @@ class PurchaseDistributionController extends Controller
         if ($term !== '') {
             $query->where(function ($q) use ($term) {
                 $q->where('itemName2', 'like', "%{$term}%")
-                  ->orWhere('itemCode', 'like', "%{$term}%");
+                    ->orWhere('itemCode', 'like', "%{$term}%");
             });
         }
 
-        $items = $query->orderBy('itemName2')->limit(50)->get()->map(fn($it) => [
+        $items = $query->orderBy('itemName2')->limit(50)->get()->map(fn ($it) => [
             'id'   => $it->itemID,
             'name' => $it->itemName2,
             'code' => $it->itemCode ?? '',

@@ -11,6 +11,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 
 /**
  * إدارة المستخدمين (الفحص F-01 — الموديول المفقود بالكامل).
@@ -36,16 +37,28 @@ class UserController extends Controller
     {
         $users = User::query()
             ->orderBy('id')
-            ->get(['id', 'name', 'email', 'role', 'is_active', 'last_login_at', 'created_at']);
+            ->get(['id', 'name', 'email', 'role', 'role_id', 'is_active', 'last_login_at', 'created_at']);
+
+        // الأدوار من قاعدة البيانات (تشمل الأدوار الديناميكية) مع بديل ثابت
+        // إذا لم تُزرع الأدوار بعد — حتى لا تظهر القائمة فارغة.
+        $roles = Role::query()
+            ->orderBy('id')
+            ->get(['slug', 'name'])
+            ->map(fn (Role $r) => ['value' => $r->slug, 'label' => $r->name])
+            ->values();
+
+        if ($roles->isEmpty()) {
+            $roles = collect([
+                ['value' => User::ROLE_ADMIN,      'label' => 'مدير النظام'],
+                ['value' => User::ROLE_ACCOUNTANT, 'label' => 'محاسب'],
+                ['value' => User::ROLE_VIEWER,     'label' => 'مشاهد فقط'],
+            ]);
+        }
 
         return response()->json([
             'success' => true,
             'users'   => $users,
-            'roles'   => [
-                ['value' => User::ROLE_ADMIN,      'label' => 'مدير النظام'],
-                ['value' => User::ROLE_ACCOUNTANT, 'label' => 'محاسب'],
-                ['value' => User::ROLE_VIEWER,     'label' => 'مشاهد فقط'],
-            ],
+            'roles'   => $roles,
         ]);
     }
 
@@ -326,7 +339,8 @@ class UserController extends Controller
         $newPassword = \Illuminate\Support\Str::password(14, symbols: true);
 
         $user->forceFill([
-            'password' => Hash::make($newPassword),
+            'password'             => Hash::make($newPassword),
+            'must_change_password' => true,
         ])->save();
 
         return response()->json([

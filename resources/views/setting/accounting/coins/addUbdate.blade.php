@@ -40,8 +40,8 @@
                             <label for="coinsExchangeRate" class="form-label">
                                 سعر الصرف <span class="text-danger">*</span>
                             </label>
-                            <input type="number" class="form-control" id="coinsExchangeRate"
-                                   step="0.000001" min="0.000001" required placeholder="1.000000">
+                            <input type="text" inputmode="decimal" class="form-control" id="coinsExchangeRate"
+                                   required placeholder="1.000000">
                         </div>
 
                         {{-- عملة النظام --}}

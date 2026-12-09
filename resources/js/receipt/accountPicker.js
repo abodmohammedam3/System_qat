@@ -47,6 +47,26 @@ window.AccountPicker = {
 
 
     /**
+     * تفريغ استجابة الـ API (يدعم data.data و data المباشرة)
+     */
+    unwrapResponse(data) {
+        if (!data || typeof data !== 'object') {
+            return {};
+        }
+
+        if (
+            data.data &&
+            typeof data.data === 'object' &&
+            !Array.isArray(data.data)
+        ) {
+            return data.data;
+        }
+
+        return data;
+    },
+
+
+    /**
      * فتح المودال
      */
     open(type, onSelect, options = {}) {
@@ -348,13 +368,20 @@ window.AccountPicker = {
             const data =
                 await response.json();
 
+            const payload =
+                this.unwrapResponse(data);
+
+            const rows =
+                Array.isArray(payload?.rows)
+                    ? payload.rows
+                    : [];
+
             tbody.innerHTML = '';
 
 
             if (
                 !data.success ||
-                !data.rows ||
-                data.rows.length === 0
+                rows.length === 0
             ) {
 
                 tbody.innerHTML = `
@@ -385,7 +412,7 @@ window.AccountPicker = {
                 type !== 'expense';
 
 
-            data.rows.forEach(row => {
+            rows.forEach(row => {
 
                 const tr =
                     document.createElement('tr');

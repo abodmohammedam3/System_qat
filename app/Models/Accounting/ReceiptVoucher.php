@@ -2,7 +2,9 @@
 
 namespace App\Models\Accounting;
 
+use App\Models\User;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 class ReceiptVoucher extends Model
 {
@@ -53,20 +55,20 @@ class ReceiptVoucher extends Model
     // ثوابت طريقة الدفع
     // متوافقة مع فواتير البيع (2=cash, 3=bank)
     // =========================================================
-    const PAYMENT_CASH = 2;
-    const PAYMENT_BANK = 3;
+    public const PAYMENT_CASH = 2;
+    public const PAYMENT_BANK = 3;
 
     // =========================================================
     // ثوابت نوع المستند للقيود
     // =========================================================
-    const DOC_TYPE_RECEIPT_CASH = 'receipt_voucher_cash';
-    const DOC_TYPE_RECEIPT_BANK = 'receipt_voucher_bank';
+    public const DOC_TYPE_RECEIPT_CASH = 'receipt_voucher_cash';
+    public const DOC_TYPE_RECEIPT_BANK = 'receipt_voucher_bank';
 
     // =========================================================
     // العلاقات
     // =========================================================
 
-    public function creditAccount()
+    public function creditAccount(): BelongsTo
     {
         return $this->belongsTo(
             CharAccount::class,
@@ -75,7 +77,7 @@ class ReceiptVoucher extends Model
         );
     }
 
-    public function debitAccount()
+    public function debitAccount(): BelongsTo
     {
         return $this->belongsTo(
             CharAccount::class,
@@ -84,7 +86,7 @@ class ReceiptVoucher extends Model
         );
     }
 
-    public function currency()
+    public function currency(): BelongsTo
     {
         return $this->belongsTo(
             Coin::class,
@@ -93,7 +95,7 @@ class ReceiptVoucher extends Model
         );
     }
 
-    public function entry()
+    public function entry(): BelongsTo
     {
         return $this->belongsTo(
             JournalEntry::class,
@@ -103,19 +105,19 @@ class ReceiptVoucher extends Model
     }
 
     // علاقات التتبع والترحيل
-    public function creator()
+    public function creator(): BelongsTo
     {
-        return $this->belongsTo(\App\Models\User::class, 'created_by');
+        return $this->belongsTo(User::class, 'created_by', 'id');
     }
 
-    public function updater()
+    public function updater(): BelongsTo
     {
-        return $this->belongsTo(\App\Models\User::class, 'updated_by');
+        return $this->belongsTo(User::class, 'updated_by', 'id');
     }
 
-    public function poster()
+    public function poster(): BelongsTo
     {
-        return $this->belongsTo(\App\Models\User::class, 'posted_by');
+        return $this->belongsTo(User::class, 'posted_by', 'id');
     }
 
     // =========================================================
@@ -133,11 +135,7 @@ class ReceiptVoucher extends Model
 
     public function getJournalDocTypeLabelAttribute(): string
     {
-        return match ((int) $this->paymentMethod) {
-            self::PAYMENT_CASH => 'سند قبض نقدي',
-            self::PAYMENT_BANK => 'سند قبض بنك',
-            default            => 'سند قبض',
-        };
+        return 'سند قبض';
     }
 
     public function getPaymentMethodLabelAttribute(): string

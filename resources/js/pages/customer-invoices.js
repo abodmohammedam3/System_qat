@@ -83,7 +83,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     /**
-     * تحديث رأس جدول التفاصيل ليطابق الأعمدة السبعة المطلوبة بدقة.
+     * تحديث رأس جدول التفاصيل ليطابق الأعمدة الثمانية المطلوبة بدقة.
      */
     function ensureDetailsTableHeader() {
         const tbody = $('invDetailsTbody');
@@ -94,15 +94,20 @@ document.addEventListener('DOMContentLoaded', () => {
         thead.innerHTML = `
             <tr class="small text-muted">
                 <th style="width:38px" class="text-center">
-                    <input type="checkbox" class="form-check-input" id="checkAllInvDetails" checked title="تحديد الكل">
+                    <input type="checkbox"
+                           class="form-check-input"
+                           id="checkAllInvDetails"
+                           checked
+                           title="تحديد الكل"
+                           aria-label="تحديد الكل">
                 </th>
                 <th class="fw-semibold">الصنف</th>
                 <th class="fw-semibold">النوع</th>
                 <th class="fw-semibold">الرمز</th>
-                <th class="text-end fw-semibold">الكمية</th>
+                <th class="text-end fw-semibold" dir="ltr">الكمية</th>
                 <th class="text-center fw-semibold">الوحدة</th>
-                <th class="text-end fw-semibold">سعر البيع</th>
-                <th class="text-end fw-semibold">الإجمالي</th>
+                <th class="text-end fw-semibold" dir="ltr">سعر البيع</th>
+                <th class="text-end fw-semibold" dir="ltr">الإجمالي</th>
             </tr>
         `;
 
@@ -113,6 +118,22 @@ document.addEventListener('DOMContentLoaded', () => {
             });
             updateSummaryAndIssueButton();
         });
+    }
+
+    function syncCheckAllState() {
+        const allBoxes = Array.from(document.querySelectorAll('#invDetailsTbody .inv-detail-check'));
+        const checkAll = $('checkAllInvDetails');
+        if (!checkAll) return;
+
+        if (!allBoxes.length) {
+            checkAll.checked = false;
+            checkAll.indeterminate = false;
+            return;
+        }
+
+        const checkedCount = allBoxes.filter(cb => cb.checked).length;
+        checkAll.checked = checkedCount === allBoxes.length;
+        checkAll.indeterminate = checkedCount > 0 && checkedCount < allBoxes.length;
     }
 
     // ============================================================
@@ -223,12 +244,12 @@ document.addEventListener('DOMContentLoaded', () => {
             const tr = document.createElement('tr');
             tr.style.cursor = 'pointer';
             tr.innerHTML = `
-                <td class="text-muted">${i + 1}</td>
+                <td class="text-muted text-center">${i + 1}</td>
                 <td class="fw-semibold text-primary">${escapeHtml(d.code)}</td>
-                <td class="text-muted small">${escapeHtml(d.date || '—')}</td>
+                <td class="text-muted small text-center">${escapeHtml(d.date || '—')}</td>
                 <td class="text-center">${d.details_count ?? 0}</td>
                 <td class="text-center">${d.customers_count ?? 0}</td>
-                <td class="text-end text-success fw-semibold">${fmt(d.total_sale)}</td>
+                <td class="text-end text-success fw-semibold" dir="ltr">${fmt(d.total_sale)}</td>
             `;
             tr.addEventListener('click', () => {
                 closeDistPicker();
@@ -372,7 +393,7 @@ document.addEventListener('DOMContentLoaded', () => {
             const tr = document.createElement('tr');
             tr.style.cursor = 'pointer';
             tr.innerHTML = `
-                <td class="text-muted">${i + 1}</td>
+                <td class="text-muted text-center">${i + 1}</td>
                 <td>
                     <div class="fw-semibold">
                         ${escapeHtml(c.customer_name)}
@@ -381,7 +402,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     ${c.customer_phone ? `<div class="text-muted small">${escapeHtml(c.customer_phone)}</div>` : ''}
                 </td>
                 <td class="text-center">${c.details_count ?? 0}</td>
-                <td class="text-end text-success fw-semibold">${fmt(c.total_sale)}</td>
+                <td class="text-end text-success fw-semibold" dir="ltr">${fmt(c.total_sale)}</td>
             `;
             tr.addEventListener('click', () => {
                 closeCustPicker();
@@ -414,7 +435,6 @@ document.addEventListener('DOMContentLoaded', () => {
             }
             state.details = Array.isArray(res?.data) ? res.data : [];
             renderDetails(res?.summary || {});
-            updateSummaryAndIssueButton();
             toastSuccess(`تم اختيار العميل «${c.customer_name}».`);
         } catch (e) {
             toastError('فشل تحميل تفاصيل العميل: ' + e.message);
@@ -424,7 +444,7 @@ document.addEventListener('DOMContentLoaded', () => {
     // ============================================================
     // 3. رسم التفاصيل (8 أعمدة تشمل التحديد والعملة)
     // ============================================================
-    function renderDetails(summary = {}) {
+    function renderDetails() {
         ensureDetailsTableHeader();
 
         const tbody = $('invDetailsTbody');
@@ -441,7 +461,6 @@ document.addEventListener('DOMContentLoaded', () => {
             return;
         }
 
-        // كشف العملات المتعددة لتنبيه المستخدم
         const coinCodes = [...new Set(state.details.map(d => d.coin_code || 'ر.ي'))];
         const hasMultipleCurrencies = coinCodes.length > 1;
 
@@ -456,15 +475,19 @@ document.addEventListener('DOMContentLoaded', () => {
             const tr = document.createElement('tr');
             tr.innerHTML = `
                 <td class="text-center">
-                    <input type="checkbox" class="form-check-input inv-detail-check" data-id="${d?.id}" data-coin="${escapeHtml(coinLabel)}" checked>
+                    <input type="checkbox"
+                           class="form-check-input inv-detail-check"
+                           data-id="${d?.id}"
+                           data-coin="${escapeHtml(coinLabel)}"
+                           checked>
                 </td>
                 <td class="fw-semibold small">${escapeHtml(d?.item_name || '—')}</td>
                 <td class="small text-muted">${escapeHtml(d?.type_name || '—')}</td>
                 <td class="text-muted small">${escapeHtml(codeVal)}</td>
-                <td class="text-end fw-semibold text-success">${fmt(qty, 3)}</td>
+                <td class="text-end fw-semibold text-success" dir="ltr">${fmt(qty, 3)}</td>
                 <td class="text-center small text-muted">${escapeHtml(d?.unit_name || '—')}</td>
-                <td class="text-end text-muted">${fmt(salePrice)}</td>
-                <td class="text-end fw-semibold">${fmt(rowTotal)} ${escapeHtml(coinLabel)}</td>
+                <td class="text-end text-muted" dir="ltr">${fmt(salePrice)}</td>
+                <td class="text-end fw-semibold" dir="ltr">${fmt(rowTotal)} ${escapeHtml(coinLabel)}</td>
             `;
             tbody.appendChild(tr);
         });
@@ -483,6 +506,8 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     function updateSummaryAndIssueButton() {
+        syncCheckAllState();
+
         const checkedBoxes = Array.from(document.querySelectorAll('#invDetailsTbody .inv-detail-check:checked'));
         const checkedIds = new Set(checkedBoxes.map(cb => parseInt(cb.dataset.id, 10)));
         const selectedDetails = (state.details || []).filter(d => checkedIds.has(parseInt(d.id, 10)));
@@ -492,13 +517,19 @@ document.addEventListener('DOMContentLoaded', () => {
 
         let totalSale = 0;
         const qtyByUnit = {};
+        const selectedCoins = new Set();
+
         selectedDetails.forEach(d => {
             const qty = num(d.quantity);
             const price = num(d.sale_price);
-            const rowTotal = (d.total_sale !== undefined && d.total_sale !== null) ? num(d.total_sale) : (qty * price);
+            const rowTotal = (d.total_sale !== undefined && d.total_sale !== null && d.total_sale !== '')
+                ? num(d.total_sale)
+                : (qty * price);
             totalSale += rowTotal;
+
             const u = d.unit_name || '—';
             qtyByUnit[u] = (qtyByUnit[u] || 0) + qty;
+            selectedCoins.add(d.coin_code || 'ر.ي');
         });
 
         if ($('invItemsCount')) $('invItemsCount').textContent = selectedCount;
@@ -507,7 +538,9 @@ document.addEventListener('DOMContentLoaded', () => {
             .filter(([, q]) => num(q) > 0)
             .map(([u, q]) => `${fmt(q, 3)} ${escapeHtml(u)}`);
         if ($('invQty')) $('invQty').textContent = qtyParts.length ? qtyParts.join(' + ') : '—';
-        if ($('invTotalSale')) $('invTotalSale').textContent = `${fmt(totalSale)} ر.ي`;
+
+        const coinSuffix = selectedCoins.size === 1 ? [...selectedCoins][0] : 'ر.ي';
+        if ($('invTotalSale')) $('invTotalSale').textContent = `${fmt(totalSale)} ${coinSuffix}`;
     }
 
     function resetCustomerSection() {
@@ -521,7 +554,7 @@ document.addEventListener('DOMContentLoaded', () => {
         if (tbody) {
             tbody.innerHTML = `
                 <tr>
-                    <td colspan="7" class="text-center text-muted py-4">
+                    <td colspan="8" class="text-center text-muted py-4">
                         اختر عميلًا من التوزيع لعرض تفاصيله.
                     </td>
                 </tr>`;
@@ -668,18 +701,18 @@ document.addEventListener('DOMContentLoaded', () => {
             if ($('selectedCustomerLabel')) $('selectedCustomerLabel').textContent = 'اختر عميلًا آخر';
             if ($('invDetailsTbody')) {
                 $('invDetailsTbody').innerHTML = `
-                    <tr><td colspan="7" class="text-center text-muted py-4">
+                    <tr><td colspan="8" class="text-center text-muted py-4">
                         تمت الفوترة. اختر عميلًا جديدًا لعرض تفاصيله.
                     </td></tr>`;
             }
             if ($('invItemsCount')) $('invItemsCount').textContent = 0;
             if ($('invQty'))        $('invQty').textContent = '—';
             if ($('invTotalSale'))  $('invTotalSale').textContent = '0.00';
+            syncCheckAllState();
 
         } catch (e) {
             toastError('فشل إصدار الفاتورة: ' + e.message);
-        } finally {
-            if ($('btnIssue')) $('btnIssue').disabled = !state.details.length;
+            updateSummaryAndIssueButton();
         }
     }
 

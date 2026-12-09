@@ -9,7 +9,7 @@
     <div class="d-flex justify-content-between align-items-center mb-3">
         <div>
             <h4 class="mb-1">
-                <i class="bi bi-journal-text"></i>
+                <i class="bi bi-journal-text me-1"></i>
                 قيود اليومية
             </h4>
             <small class="text-muted">
@@ -21,7 +21,7 @@
             <button type="button"
                     class="btn btn-outline-secondary"
                     id="btnPrintJournalEntries">
-                <i class="bi bi-printer"></i> طباعة
+                <i class="bi bi-printer me-1"></i> طباعة
             </button>
         </div>
     </div>

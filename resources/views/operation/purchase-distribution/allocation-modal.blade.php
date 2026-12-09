@@ -1,25 +1,15 @@
 <style>
-    /* إخفاء أسهم input[type=number] داخل المودال فقط */
-    #allocationModal input.alloc-input::-webkit-outer-spin-button,
-    #allocationModal input.alloc-input::-webkit-inner-spin-button,
-    #allocationModal input.alloc-price-input::-webkit-outer-spin-button,
-    #allocationModal input.alloc-price-input::-webkit-inner-spin-button {
-        -webkit-appearance: none;
-        margin: 0;
-    }
-    #allocationModal input.alloc-input,
-    #allocationModal input.alloc-price-input {
-        -moz-appearance: textfield;
-        appearance: textfield;
-    }
-    
     /* تحسين مظهر حقول الوزن عند تراكمها فوق بعضها */
     .piece-weight-block input {
         font-size: 0.75rem;
     }
 </style>
 
-<div class="modal fade" id="allocationModal" tabindex="-1" aria-hidden="true">
+<div class="modal fade"
+     id="allocationModal"
+     tabindex="-1"
+     aria-labelledby="allocItemName"
+     aria-hidden="true">
     <div class="modal-dialog modal-xl modal-dialog-centered modal-dialog-scrollable">
         <div class="modal-content border-0 shadow">
 
@@ -33,35 +23,38 @@
                         <div class="text-muted small" id="allocInvoiceNumber">—</div>
                     </div>
                 </div>
-                <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+                <button type="button"
+                        class="btn-close"
+                        data-bs-dismiss="modal"
+                        aria-label="إغلاق"></button>
             </div>
 
             <div class="modal-body">
 
                 <!-- بطاقات الإحصائيات -->
-                <div class="row g-2 mb-3 text-center">
+                <div class="row row-cols-2 row-cols-sm-4 g-2 mb-3 text-center">
                     <div class="col">
-                        <div class="bg-light rounded-3 p-2">
+                        <div class="bg-light rounded-3 p-2 h-100">
                             <div class="text-muted" style="font-size:0.72rem;">متاح</div>
-                            <div class="fw-bold text-primary" id="allocAvailable">—</div>
+                            <div class="fw-bold text-primary" id="allocAvailable" dir="ltr">—</div>
                         </div>
                     </div>
                     <div class="col">
-                        <div class="bg-light rounded-3 p-2">
+                        <div class="bg-light rounded-3 p-2 h-100">
                             <div class="text-muted" style="font-size:0.72rem;">موزّع</div>
-                            <div class="fw-bold text-success" id="allocAllocated">—</div>
+                            <div class="fw-bold text-success" id="allocAllocated" dir="ltr">—</div>
                         </div>
                     </div>
                     <div class="col">
-                        <div class="bg-light rounded-3 p-2">
+                        <div class="bg-light rounded-3 p-2 h-100">
                             <div class="text-muted" style="font-size:0.72rem;">متبقٍ</div>
-                            <div class="fw-bold text-danger" id="allocRemaining">—</div>
+                            <div class="fw-bold text-danger" id="allocRemaining" dir="ltr">—</div>
                         </div>
                     </div>
                     <div class="col">
-                        <div class="bg-light rounded-3 p-2">
+                        <div class="bg-light rounded-3 p-2 h-100">
                             <div class="text-muted" style="font-size:0.72rem;">سعر التكلفة</div>
-                            <div class="fw-bold text-secondary" id="allocUnitCost">—</div>
+                            <div class="fw-bold text-secondary" id="allocUnitCost" dir="ltr">—</div>
                         </div>
                     </div>
                 </div>
@@ -69,13 +62,13 @@
                 <div class="d-flex justify-content-between align-items-center mb-2">
                     <h6 class="mb-0 fw-semibold small">العملاء الموزّع لهم</h6>
                     <button type="button" class="btn btn-sm btn-success" id="btnAddCustomerToItem">
-                        <i class="bi bi-plus-lg"></i> إضافة عميل
+                        <i class="bi bi-plus-lg me-1"></i> إضافة عميل
                     </button>
                 </div>
 
                 <!-- الجدول -->
                 <div class="table-responsive border rounded-3" style="max-height:300px; overflow-y:auto;">
-                    <table class="table table-sm table-borderless align-middle mb-0">
+                    <table class="table table-sm table-hover align-middle mb-0">
                         <thead class="table-light sticky-top">
                             <tr class="small text-muted">
                                 <th>العميل</th>
@@ -103,7 +96,7 @@
                     <button type="button" class="btn btn-outline-primary btn-sm" id="btnPrevItem">
                         <i class="bi bi-chevron-right"></i> السابق
                     </button>
-                    <span class="badge bg-light text-dark border" id="allocItemCounter">—</span>
+                    <span class="badge bg-light text-dark border" id="allocItemCounter" dir="ltr">—</span>
                     <button type="button" class="btn btn-outline-primary btn-sm" id="btnNextItem">
                         التالي <i class="bi bi-chevron-left"></i>
                     </button>

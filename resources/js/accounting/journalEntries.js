@@ -15,6 +15,7 @@ const State = {
     lastPage:     1,
     searchTimer:  null,
     listAbort:    null,
+    detailsAbort: null,
     cachedTotals: {
         debit:  0,
         credit: 0,
@@ -29,8 +30,6 @@ const API = {
     list: '/operation/accounting/journalEntries/list',
     show: (id) => `/operation/accounting/journalEntries/${id}/show`,
 };
-
-const CSRF = document.querySelector('meta[name="csrf-token"]')?.content || '';
 
 // ─────────────────────────────────────────────────────────────
 //  عناصر الصفحة
@@ -54,6 +53,30 @@ const formatRate = (v) =>
         ? window.AppFormat.rate(v)
         : String(parseFloat(Number(v || 0).toFixed(6)));
 
+function esc(value) {
+    return String(value ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
+async function parseJsonSafely(response) {
+    const text = await response.text();
+    if (!text) return {};
+    try {
+        return JSON.parse(text);
+    } catch (_) {
+        return {
+            success: false,
+            message: response.ok
+                ? 'استجابة غير متوقعة من الخادم'
+                : `حدث خطأ من الخادم (${response.status})`,
+        };
+    }
+}
+
 function toast(message, type = 'info') {
     if (typeof showSystemToast === 'function') {
         showSystemToast(message, type);
@@ -66,13 +89,11 @@ function toast(message, type = 'info') {
 //  تحميل القائمة
 // ─────────────────────────────────────────────────────────────
 async function loadList(page = 1) {
-    if (State.listAbort) {
-        State.listAbort.abort();
-    }
+    State.listAbort?.abort();
     State.listAbort = new AbortController();
 
     const params = new URLSearchParams({
-        page:      page,
+        page:      String(page),
         search:    El.searchInput?.value.trim() || '',
         date_from: El.dateFrom?.value || '',
         date_to:   El.dateTo?.value || '',
@@ -80,29 +101,29 @@ async function loadList(page = 1) {
     });
 
     try {
-        const response = await fetch(`${API.list}?${params}`, {
+        const response = await fetch(`${API.list}?${params.toString()}`, {
             headers: { 'Accept': 'application/json' },
             signal:  State.listAbort.signal,
         });
 
-        const json = await response.json();
+        const json = await parseJsonSafely(response);
 
-        if (!json.success) {
+        if (!response.ok || !json.success) {
             toast(json.message || 'فشل تحميل البيانات', 'danger');
             return;
         }
 
-        State.currentPage = json.pagination.current_page;
-        State.lastPage    = json.pagination.last_page;
-        State.totalRows   = json.pagination.total;
+        State.currentPage = json.pagination?.current_page || 1;
+        State.perPage     = json.pagination?.per_page     || State.perPage;
+        State.lastPage    = json.pagination?.last_page    || 1;
+        State.totalRows   = json.pagination?.total        || 0;
 
-        State.cachedTotals.debit  = json.totals.debit  || 0;
-        State.cachedTotals.credit = json.totals.credit || 0;
+        State.cachedTotals.debit  = json.totals?.debit  || 0;
+        State.cachedTotals.credit = json.totals?.credit || 0;
 
         renderTable(json.rows || []);
         renderTotals();
         renderPagination();
-
     } catch (error) {
         if (error.name === 'AbortError') return;
 
@@ -115,28 +136,26 @@ async function loadList(page = 1) {
 //  عرض الجدول — يستخدم <template> فقط
 // ─────────────────────────────────────────────────────────────
 function renderTable(rows) {
-    El.tableBody.querySelectorAll('tr:not(#jeNoDataRow)').forEach((r) => r.remove());
+    El.tableBody?.querySelectorAll('tr:not(#jeNoDataRow)').forEach((r) => r.remove());
 
     if (!rows.length) {
-        El.noDataRow.style.display = '';
+        if (El.noDataRow) El.noDataRow.style.display = '';
         return;
     }
 
-    El.noDataRow.style.display = 'none';
+    if (El.noDataRow) El.noDataRow.style.display = 'none';
 
     const fragment = document.createDocumentFragment();
-
     rows.forEach((row, index) => {
         fragment.appendChild(buildRow(row, index));
     });
 
-    El.tableBody.appendChild(fragment);
+    El.tableBody?.appendChild(fragment);
 }
 
 function buildRow(row, index) {
     const clone = El.rowTemplate.content.cloneNode(true);
     const tr = clone.querySelector('tr');
-
     const startIndex = (State.currentPage - 1) * State.perPage + index + 1;
 
     tr.querySelector('.je-row-index').textContent      = startIndex;
@@ -147,8 +166,7 @@ function buildRow(row, index) {
     tr.querySelector('.je-row-desc').textContent       = row.description || '—';
     tr.querySelector('.je-row-debit').textContent      = formatMoney(row.debit);
     tr.querySelector('.je-row-credit').textContent     = formatMoney(row.credit);
-
-    tr.querySelector('.je-btn-show').dataset.id = row.id;
+    tr.querySelector('.je-btn-show').dataset.id        = row.id;
 
     return tr;
 }
@@ -157,9 +175,9 @@ function buildRow(row, index) {
 //  الإجماليات
 // ─────────────────────────────────────────────────────────────
 function renderTotals() {
-    El.totalCount.textContent  = State.totalRows;
-    El.totalDebit.textContent  = formatMoney(State.cachedTotals.debit);
-    El.totalCredit.textContent = formatMoney(State.cachedTotals.credit);
+    if (El.totalCount)  El.totalCount.textContent  = State.totalRows;
+    if (El.totalDebit)  El.totalDebit.textContent  = formatMoney(State.cachedTotals.debit);
+    if (El.totalCredit) El.totalCredit.textContent = formatMoney(State.cachedTotals.credit);
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -176,24 +194,18 @@ function renderPagination() {
     const start = (State.currentPage - 1) * State.perPage + 1;
     const end   = Math.min(State.currentPage * State.perPage, State.totalRows);
 
-    // ─── نص المعلومات ───
     const infoText = El.paginationInfoTemplate.content.cloneNode(true);
-    const infoSpan = infoText.querySelector('.pg-info');
+    infoText.querySelector('.pg-info').textContent = `عرض ${start} - ${end} من ${State.totalRows}`;
 
-    infoSpan.textContent = `عرض ${start} - ${end} من ${State.totalRows}`;
-
-    // ─── قائمة الأزرار ───
     const listClone = El.paginationListTemplate.content.cloneNode(true);
     const list      = listClone.querySelector('.pg-list');
 
-    // زر السابق
     list.appendChild(buildPageButton(
         State.currentPage - 1,
         'prev',
         State.currentPage === 1
     ));
 
-    // أرقام الصفحات
     for (let i = 1; i <= State.lastPage; i++) {
         if (
             i === 1 ||
@@ -206,27 +218,23 @@ function renderPagination() {
         }
     }
 
-    // زر التالي
     list.appendChild(buildPageButton(
         State.currentPage + 1,
         'next',
         State.currentPage === State.lastPage
     ));
 
-    // ─── التجميع ───
     const wrapper = document.createDocumentFragment();
     wrapper.appendChild(infoText);
     wrapper.appendChild(listClone);
-
     container.appendChild(wrapper);
 
-    // ─── ربط الأحداث ───
     container.querySelectorAll('.pg-btn[data-page]').forEach((btn) => {
         btn.addEventListener('click', (e) => {
             e.preventDefault();
-            const page = parseInt(btn.dataset.page);
+            const page = parseInt(btn.dataset.page, 10);
 
-            if (page < 1 || page > State.lastPage) return;
+            if (Number.isNaN(page) || page < 1 || page > State.lastPage) return;
             if (page === State.currentPage) return;
 
             State.currentPage = page;
@@ -240,11 +248,9 @@ function buildPageButton(page, type, disabled = false, active = false) {
     const li    = clone.querySelector('.pg-item');
     const link  = clone.querySelector('.pg-btn');
 
-    // حالة العنصر
     if (disabled) li.classList.add('disabled');
     if (active)   li.classList.add('active');
 
-    // بيانات الصفحة
     if (type === 'number') {
         link.dataset.page = page;
         link.textContent  = page;
@@ -266,23 +272,29 @@ function buildPageButton(page, type, disabled = false, active = false) {
 //  عرض تفاصيل قيد — يستخدم <template>
 // ─────────────────────────────────────────────────────────────
 async function showEntryDetails(id) {
+    if (!id) return;
+
+    State.detailsAbort?.abort();
+    State.detailsAbort = new AbortController();
+
     try {
         const response = await fetch(API.show(id), {
             headers: { 'Accept': 'application/json' },
+            signal:  State.detailsAbort.signal,
         });
-        const json = await response.json();
+        const json = await parseJsonSafely(response);
 
-        if (!json.success) {
+        if (!response.ok || !json.success || !json.entry) {
             toast(json.message || 'فشل جلب التفاصيل', 'danger');
             return;
         }
 
         State.currentEntry = json.entry;
-
         renderDetails(json.entry);
         bootstrap.Modal.getOrCreateInstance(El.detailsModal).show();
-
     } catch (error) {
+        if (error.name === 'AbortError') return;
+
         console.error(error);
         toast('تعذّر جلب التفاصيل', 'danger');
     }
@@ -296,44 +308,44 @@ function renderDetails(entry) {
     El.detailsTotal.textContent   = formatMoney(entry.totalAmount);
     El.detailsDesc.textContent    = entry.description || '—';
 
-    // ─── أسطر التفاصيل ───
     El.detailsBody.replaceChildren();
 
     const fragment = document.createDocumentFragment();
-    let totalDebit      = 0;
-    let totalCredit     = 0;
-    let totalLocalDebit = 0;
+    let totalDebit       = 0;
+    let totalCredit      = 0;
+    let totalLocalDebit  = 0;
     let totalLocalCredit = 0;
 
-    entry.lines.forEach((line, i) => {
+    (entry.lines || []).forEach((line, i) => {
         const clone = El.detailsRowTemplate.content.cloneNode(true);
-        const tr = clone.querySelector('tr');
 
-        tr.querySelector('.je-line-index').textContent        = i + 1;
-        tr.querySelector('.je-line-code').textContent         = line.accountCode;
-        tr.querySelector('.je-line-name').textContent         = line.accountName;
-        tr.querySelector('.je-line-currency').textContent     = line.currencyCode || '—';
-        /* ✅ سعر الصرف بتنسيق موحّد (1.000000 → 1) */
-        tr.querySelector('.je-line-rate').textContent         = formatRate(line.exchangRate);
-        tr.querySelector('.je-line-debit').textContent        = formatMoney(line.debit);
-        tr.querySelector('.je-line-credit').textContent       = formatMoney(line.credit);
-        tr.querySelector('.je-line-local-debit').textContent  = formatMoney(line.localDebit);
-        tr.querySelector('.je-line-local-credit').textContent = formatMoney(line.localCredit);
-        tr.querySelector('.je-line-notes').textContent        = line.description || '';
+        const debit       = Number(line.debit)       || 0;
+        const credit      = Number(line.credit)      || 0;
+        const localDebit  = Number(line.localDebit)  || 0;
+        const localCredit = Number(line.localCredit) || 0;
 
-        totalDebit       += line.debit;
-        totalCredit      += line.credit;
-        totalLocalDebit  += line.localDebit;
-        totalLocalCredit += line.localCredit;
+        clone.querySelector('.je-line-index').textContent        = i + 1;
+        clone.querySelector('.je-line-code').textContent         = line.accountCode || '';
+        clone.querySelector('.je-line-name').textContent         = line.accountName || '';
+        clone.querySelector('.je-line-currency').textContent     = line.currencyCode || '—';
+        clone.querySelector('.je-line-rate').textContent         = formatRate(line.exchangRate);
+        clone.querySelector('.je-line-debit').textContent        = formatMoney(debit);
+        clone.querySelector('.je-line-credit').textContent       = formatMoney(credit);
+        clone.querySelector('.je-line-local-debit').textContent  = formatMoney(localDebit);
+        clone.querySelector('.je-line-local-credit').textContent = formatMoney(localCredit);
+        clone.querySelector('.je-line-notes').textContent        = line.description || '';
+
+        totalDebit       += debit;
+        totalCredit      += credit;
+        totalLocalDebit  += localDebit;
+        totalLocalCredit += localCredit;
 
         fragment.appendChild(clone);
     });
 
     El.detailsBody.appendChild(fragment);
 
-    // ─── الإجماليات (من template) ───
     El.detailsFooter.replaceChildren();
-
     const footerClone = El.detailsFooterTemplate.content.cloneNode(true);
 
     footerClone.querySelector('.je-foot-debit').textContent        = formatMoney(totalDebit);
@@ -355,14 +367,13 @@ function printCurrentList() {
         return;
     }
 
-    const html = buildPrintHTML(rows);
-    openPrintWindow(html);
+    openPrintWindow(buildPrintHTML(rows));
 }
 
 function collectCurrentRows() {
     const rows = [];
 
-    El.tableBody.querySelectorAll('tr:not(#jeNoDataRow)').forEach((tr) => {
+    El.tableBody?.querySelectorAll('tr:not(#jeNoDataRow)').forEach((tr) => {
         rows.push({
             index:       tr.querySelector('.je-row-index')?.textContent || '',
             entryNo:     tr.querySelector('.je-row-no')?.textContent || '',
@@ -379,16 +390,13 @@ function collectCurrentRows() {
 }
 
 function buildPrintHTML(rows) {
-    // ⚠️ هذا القالب الكبير للطباعة فقط (window.open يحتاج HTML نصي)
-    // لا يمكن استخدام <template> لأن النافذة الجديدة لا تعرف DOM الأصلي.
-
     const now = new Date().toLocaleString('ar-YE', {
         year: 'numeric', month: '2-digit', day: '2-digit',
         hour: '2-digit', minute: '2-digit',
     });
 
-    const totalDebit  = El.totalDebit.textContent;
-    const totalCredit = El.totalCredit.textContent;
+    const totalDebit  = El.totalDebit?.textContent || '0.00';
+    const totalCredit = El.totalCredit?.textContent || '0.00';
 
     const rowsPerPage = 20;
     const pages       = chunkArray(rows, rowsPerPage);
@@ -400,13 +408,13 @@ function buildPrintHTML(rows) {
         const tableRows = pageRows.map((r, i) => `
             <tr>
                 <td>${startIndex + i + 1}</td>
-                <td>${r.entryNo}</td>
-                <td>${r.entryDate}</td>
-                <td>${r.docType}</td>
-                <td>${r.docNumber}</td>
-                <td class="text-start">${r.description}</td>
-                <td class="amount">${r.debit}</td>
-                <td class="amount">${r.credit}</td>
+                <td>${esc(r.entryNo)}</td>
+                <td>${esc(r.entryDate)}</td>
+                <td>${esc(r.docType)}</td>
+                <td>${esc(r.docNumber)}</td>
+                <td class="text-start">${esc(r.description)}</td>
+                <td class="amount">${esc(r.debit)}</td>
+                <td class="amount">${esc(r.credit)}</td>
             </tr>
         `).join('');
 
@@ -415,7 +423,7 @@ function buildPrintHTML(rows) {
                 <div class="header">
                     <h1>قيود اليومية</h1>
                     <div class="meta">
-                        <div>التاريخ: ${now}</div>
+                        <div>التاريخ: ${esc(now)}</div>
                         <div>صفحة ${pageIndex + 1} من ${pages.length}</div>
                     </div>
                 </div>
@@ -438,8 +446,8 @@ function buildPrintHTML(rows) {
                         <tfoot>
                             <tr>
                                 <td colspan="6" class="text-start">الإجماليات:</td>
-                                <td class="amount">${totalDebit}</td>
-                                <td class="amount">${totalCredit}</td>
+                                <td class="amount">${esc(totalDebit)}</td>
+                                <td class="amount">${esc(totalCredit)}</td>
                             </tr>
                         </tfoot>
                     ` : ''}
@@ -501,9 +509,9 @@ function chunkArray(arr, size) {
     return chunks;
 }
 
-// ─────────────────────────────────────────────────────────────────
-//  طباعة القيد الفردي (زر "طباعة القيد" داخل مودل التفاصيل)
-// ─────────────────────────────────────────────────────────────────
+// ─────────────────────────────────────────────────────────────
+//  طباعة القيد الفردي
+// ─────────────────────────────────────────────────────────────
 function printCurrentEntry() {
     const entry = State.currentEntry;
 
@@ -512,8 +520,7 @@ function printCurrentEntry() {
         return;
     }
 
-    const html = buildEntryPrintHTML(entry);
-    openPrintWindow(html);
+    openPrintWindow(buildEntryPrintHTML(entry));
 }
 
 function buildEntryPrintHTML(entry) {
@@ -522,29 +529,34 @@ function buildEntryPrintHTML(entry) {
         hour: '2-digit', minute: '2-digit',
     });
 
-    let totalDebit      = 0;
-    let totalCredit     = 0;
+    let totalDebit       = 0;
+    let totalCredit      = 0;
     let totalLocalDebit  = 0;
     let totalLocalCredit = 0;
 
     const linesHTML = entry.lines.map((line, i) => {
-        totalDebit       += Number(line.debit)       || 0;
-        totalCredit      += Number(line.credit)      || 0;
-        totalLocalDebit  += Number(line.localDebit)  || 0;
-        totalLocalCredit += Number(line.localCredit) || 0;
+        const debit       = Number(line.debit)       || 0;
+        const credit      = Number(line.credit)      || 0;
+        const localDebit  = Number(line.localDebit)  || 0;
+        const localCredit = Number(line.localCredit) || 0;
+
+        totalDebit       += debit;
+        totalCredit      += credit;
+        totalLocalDebit  += localDebit;
+        totalLocalCredit += localCredit;
 
         return `
             <tr>
                 <td>${i + 1}</td>
-                <td>${line.accountCode || ''}</td>
-                <td class="text-start">${line.accountName || ''}</td>
-                <td>${line.currencyCode || '—'}</td>
-                <td>${formatRate(line.exchangRate)}</td>
-                <td class="amount">${formatMoney(line.debit)}</td>
-                <td class="amount">${formatMoney(line.credit)}</td>
-                <td class="amount">${formatMoney(line.localDebit)}</td>
-                <td class="amount">${formatMoney(line.localCredit)}</td>
-                <td class="text-start">${line.description || ''}</td>
+                <td>${esc(line.accountCode || '')}</td>
+                <td class="text-start">${esc(line.accountName || '')}</td>
+                <td>${esc(line.currencyCode || '—')}</td>
+                <td>${esc(formatRate(line.exchangRate))}</td>
+                <td class="amount">${esc(formatMoney(debit))}</td>
+                <td class="amount">${esc(formatMoney(credit))}</td>
+                <td class="amount">${esc(formatMoney(localDebit))}</td>
+                <td class="amount">${esc(formatMoney(localCredit))}</td>
+                <td class="text-start">${esc(line.description || '')}</td>
             </tr>
         `;
     }).join('');
@@ -553,7 +565,7 @@ function buildEntryPrintHTML(entry) {
 <html lang="ar" dir="rtl">
 <head>
     <meta charset="UTF-8">
-    <title>قيد رقم ${entry.entryNo}</title>
+    <title>قيد رقم ${esc(entry.entryNo)}</title>
     <style>
         @page { size: A4 landscape; margin: 8mm; }
         * { box-sizing: border-box; }
@@ -573,18 +585,18 @@ function buildEntryPrintHTML(entry) {
 </head>
 <body>
     <div class="header">
-        <h1><i>قيود اليومية — تفاصيل القيد</i></h1>
-        <div class="meta">التاريخ: ${now}</div>
+        <h1>قيود اليومية — تفاصيل القيد</h1>
+        <div class="meta">التاريخ: ${esc(now)}</div>
     </div>
 
     <div class="entry-meta">
-        <span>رقم القيد: <b>#${entry.entryNo}</b></span>
-        <span>التاريخ: <b>${entry.entryDate || '—'}</b></span>
-        <span>نوع المستند: <b>${entry.docType || '—'}</b></span>
-        <span>رقم المستند: <b>${entry.docNumber || '—'}</b></span>
+        <span>رقم القيد: <b>#${esc(entry.entryNo)}</b></span>
+        <span>التاريخ: <b>${esc(entry.entryDate || '—')}</b></span>
+        <span>نوع المستند: <b>${esc(entry.docType || '—')}</b></span>
+        <span>رقم المستند: <b>${esc(entry.docNumber || '—')}</b></span>
     </div>
 
-    <div class="entry-meta"><span>البيان: <b>${entry.description || '—'}</b></span></div>
+    <div class="entry-meta"><span>البيان: <b>${esc(entry.description || '—')}</b></span></div>
 
     <table>
         <thead>
@@ -605,10 +617,10 @@ function buildEntryPrintHTML(entry) {
         <tfoot>
             <tr>
                 <td colspan="5" class="text-start">الإجماليات:</td>
-                <td class="amount">${formatMoney(totalDebit)}</td>
-                <td class="amount">${formatMoney(totalCredit)}</td>
-                <td class="amount">${formatMoney(totalLocalDebit)}</td>
-                <td class="amount">${formatMoney(totalLocalCredit)}</td>
+                <td class="amount">${esc(formatMoney(totalDebit))}</td>
+                <td class="amount">${esc(formatMoney(totalCredit))}</td>
+                <td class="amount">${esc(formatMoney(totalLocalDebit))}</td>
+                <td class="amount">${esc(formatMoney(totalLocalCredit))}</td>
                 <td></td>
             </tr>
         </tfoot>
@@ -626,17 +638,26 @@ function buildEntryPrintHTML(entry) {
 // ─────────────────────────────────────────────────────────────
 //  الفلاتر
 // ─────────────────────────────────────────────────────────────
+function toggleClearSearchBtn() {
+    if (!El.clearSearch || !El.searchInput) return;
+    El.clearSearch.classList.toggle('d-none', !El.searchInput.value.trim());
+}
+
 function applyFilters() {
+    clearTimeout(State.searchTimer);
+    toggleClearSearchBtn();
     State.currentPage = 1;
     loadList(1);
 }
 
 function resetFilters() {
+    clearTimeout(State.searchTimer);
     if (El.searchInput) El.searchInput.value = '';
     if (El.dateFrom)    El.dateFrom.value = '';
     if (El.dateTo)      El.dateTo.value = '';
     if (El.docType)     El.docType.value = '';
 
+    toggleClearSearchBtn();
     State.currentPage = 1;
     loadList(1);
 }
@@ -647,72 +668,77 @@ function resetFilters() {
 document.addEventListener('DOMContentLoaded', () => {
     cacheElements();
     bindGlobalEvents();
+    toggleClearSearchBtn();
     loadList();
 });
 
 function cacheElements() {
-    // الجدول
-    El.tableBody          = document.getElementById('jeTableBody');
-    El.rowTemplate        = document.getElementById('jeRowTemplate');
-    El.noDataRow          = document.getElementById('jeNoDataRow');
-    El.pagination         = document.getElementById('jePagination');
+    El.tableBody              = document.getElementById('jeTableBody');
+    El.rowTemplate            = document.getElementById('jeRowTemplate');
+    El.noDataRow              = document.getElementById('jeNoDataRow');
+    El.pagination             = document.getElementById('jePagination');
 
-    // قوالب الترقيم
     El.paginationInfoTemplate = document.getElementById('jePaginationInfoTemplate');
     El.paginationListTemplate = document.getElementById('jePaginationListTemplate');
     El.paginationItemTemplate = document.getElementById('jePaginationItemTemplate');
 
-    // الفلاتر
-    El.searchInput        = document.getElementById('jeSearch');
-    El.dateFrom           = document.getElementById('jeDateFrom');
-    El.dateTo             = document.getElementById('jeDateTo');
-    El.docType            = document.getElementById('jeDocType');
-    El.btnApplyFilters    = document.getElementById('jeBtnApply');
-    El.btnResetFilters    = document.getElementById('jeBtnReset');
+    El.searchInput            = document.getElementById('jeSearch');
+    El.clearSearch            = document.getElementById('jeClearSearch');
+    El.dateFrom               = document.getElementById('jeDateFrom');
+    El.dateTo                 = document.getElementById('jeDateTo');
+    El.docType                = document.getElementById('jeDocType');
+    El.btnApplyFilters        = document.getElementById('jeBtnApply');
+    El.btnResetFilters        = document.getElementById('jeBtnReset');
 
-    // الأزرار
-    El.btnPrint           = document.getElementById('btnPrintJournalEntries');
+    El.btnPrint               = document.getElementById('btnPrintJournalEntries');
 
-    // الإجماليات
-    El.totalCount         = document.getElementById('jeTotalCount');
-    El.totalDebit         = document.getElementById('jeTotalDebit');
-    El.totalCredit        = document.getElementById('jeTotalCredit');
+    El.totalCount             = document.getElementById('jeTotalCount');
+    El.totalDebit             = document.getElementById('jeTotalDebit');
+    El.totalCredit            = document.getElementById('jeTotalCredit');
 
-    // مودل التفاصيل
-    El.detailsModal          = document.getElementById('jeDetailsModal');
-    El.detailsNo             = document.getElementById('jeDetailsNo');
-    El.detailsDate           = document.getElementById('jeDetailsDate');
-    El.detailsDocType        = document.getElementById('jeDetailsDocType');
-    El.detailsDocNo          = document.getElementById('jeDetailsDocNo');
-    El.detailsTotal          = document.getElementById('jeDetailsTotal');
-    El.detailsDesc           = document.getElementById('jeDetailsDesc');
-    El.detailsBody           = document.getElementById('jeDetailsBody');
-    El.detailsFooter         = document.getElementById('jeDetailsFooter');
-    El.detailsRowTemplate    = document.getElementById('jeDetailsRowTemplate');
-    El.detailsFooterTemplate = document.getElementById('jeDetailsFooterTemplate');
-    El.btnPrintDetails       = document.getElementById('jeBtnPrintDetails');
+    El.detailsModal           = document.getElementById('jeDetailsModal');
+    El.detailsNo              = document.getElementById('jeDetailsNo');
+    El.detailsDate            = document.getElementById('jeDetailsDate');
+    El.detailsDocType         = document.getElementById('jeDetailsDocType');
+    El.detailsDocNo           = document.getElementById('jeDetailsDocNo');
+    El.detailsTotal           = document.getElementById('jeDetailsTotal');
+    El.detailsDesc            = document.getElementById('jeDetailsDesc');
+    El.detailsBody            = document.getElementById('jeDetailsBody');
+    El.detailsFooter          = document.getElementById('jeDetailsFooter');
+    El.detailsRowTemplate     = document.getElementById('jeDetailsRowTemplate');
+    El.detailsFooterTemplate  = document.getElementById('jeDetailsFooterTemplate');
+    El.btnPrintDetails        = document.getElementById('jeBtnPrintDetails');
 }
 
 function bindGlobalEvents() {
-    // زر الطباعة
     El.btnPrint?.addEventListener('click', printCurrentList);
-
-    // الفلاتر
     El.btnApplyFilters?.addEventListener('click', applyFilters);
     El.btnResetFilters?.addEventListener('click', resetFilters);
 
-    // البحث بـ Debounce
-    El.searchInput?.addEventListener('input', () => {
-        clearTimeout(State.searchTimer);
-        State.searchTimer = setTimeout(applyFilters, 500);
+    El.clearSearch?.addEventListener('click', () => {
+        if (!El.searchInput) return;
+        El.searchInput.value = '';
+        El.searchInput.focus();
+        applyFilters();
     });
 
-    // الفلاتر الفورية
+    El.searchInput?.addEventListener('input', () => {
+        toggleClearSearchBtn();
+        clearTimeout(State.searchTimer);
+        State.searchTimer = setTimeout(applyFilters, 400);
+    });
+
+    El.searchInput?.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+            e.preventDefault();
+            applyFilters();
+        }
+    });
+
     El.dateFrom?.addEventListener('change', applyFilters);
     El.dateTo?.addEventListener('change', applyFilters);
     El.docType?.addEventListener('change', applyFilters);
 
-    // عرض التفاصيل
     El.tableBody?.addEventListener('click', (e) => {
         const btn = e.target.closest('.je-btn-show');
         if (btn) {
@@ -720,17 +746,9 @@ function bindGlobalEvents() {
         }
     });
 
-    // طباعة القيد الفردي (داخل مودل التفاصيل)
     El.btnPrintDetails?.addEventListener('click', printCurrentEntry);
-
-    // إغلاق المودل بـ ESC
-    document.addEventListener('keydown', (e) => {
-        if (e.key === 'Escape') {
-            const modal = bootstrap.Modal.getInstance(El.detailsModal);
-            if (modal) modal.hide();
-        }
-    });
 }
+
 /* ═══════════════════════════════════════════════════════════
    تصدير للـ HTML (احتياطي)
    ═══════════════════════════════════════════════════════════ */

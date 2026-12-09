@@ -726,16 +726,41 @@ class UnitsDistributionE2EFlowTest extends TestCase
         $this->assertEqualsWithDelta(66.3, $inventory->availableQuantity($this->itemId, $this->warehouseId, $this->kiloUnitId), 0.0001);
 
         /* ══════════ السيناريو 10: أرصدة المخازن وحركاتها ══════════ */
-        // شاشة أرصدة الدفعات: دفعة الفاتورة A (كيلو) = 100 داخل − 10 مرتجع شراء = 90
+        // شاشة أرصدة الدفعات تعيد الرصيد المتبقي الحيّ لكل حاوية دفعة:
+        //   100 (شراء) − 10 (مرتجع شراء) − 15 (توزيع 1) − 8.7 (توزيع 2)
+        //   − 10 (بيع مباشر مرتبط بهذه الدفعة) = 56.3
+        // ومرتجع البيع (10) يدخل دفعة جديدة مرتبطة بحركة البيع نفسها، فيبقى
+        // إجمالي المخزون 56.3 + 10 = 66.3 — وهو نفس رصيد المحرك المؤكد أعلاه.
+        // (قبل ربط البيع المباشر بدفعة المصدر كان صرف البيع لا يُخصم من الدفعة
+        //  لأن نوعه مختلف عن نوع دفعة الشراء، فكانت الشاشة تُظهر 66.3 للدفعة
+        //  وتغفل خروج البيع؛ الآن صار توزيع الدفعات مطابقاً لرصيد المحرك.)
         $balances = $this->getJson('/operation/movements/helpers/stock-balances')->assertOk();
         $purchaseBatchRow = collect($balances->json('data'))->first(fn ($r) =>
             (int) $r['item_id'] === $this->itemId
             && (int) $r['warehouse_id'] === $this->warehouseId
             && (int) $r['unit_id'] === $this->kiloUnitId
             && $r['type_id'] === null
+            && abs((float) $r['quantity'] - 56.3) < 0.0001
         );
         $this->assertNotNull($purchaseBatchRow, 'دفعة الشراء ظاهرة في شاشة الأرصدة');
-        $this->assertEqualsWithDelta(90.0, (float) $purchaseBatchRow['quantity'], 0.0001, 'الدفعة بعد مرتجع الشراء');
+        $this->assertEqualsWithDelta(56.3, (float) $purchaseBatchRow['quantity'], 0.0001, 'الرصيد المتبقي لدفعة الشراء بعد مرتجع الشراء والتوزيعين والبيع المباشر');
+
+        // إجمالي الأرصدة المعروضة = رصيد المحرك (المتبقي من الدفعة + دفعة مرتجع البيع)
+        $screenTotal = collect($balances->json('data'))
+            ->filter(fn ($r) => (int) $r['item_id'] === $this->itemId
+                && (int) $r['warehouse_id'] === $this->warehouseId
+                && (int) $r['unit_id'] === $this->kiloUnitId)
+            ->sum(fn ($r) => (float) $r['quantity']);
+        $this->assertEqualsWithDelta(66.3, (float) $screenTotal, 0.0001, 'إجمالي أرصدة الشاشة يطابق رصيد المحرك');
+
+        // دفعة مرتجع البيع (10) ظاهرة كدفعة مستقلة مرتبطة بحركة البيع
+        $returnedLotRow = collect($balances->json('data'))->first(fn ($r) =>
+            (int) $r['item_id'] === $this->itemId
+            && (int) $r['warehouse_id'] === $this->warehouseId
+            && (int) $r['unit_id'] === $this->kiloUnitId
+            && abs((float) $r['quantity'] - 10) < 0.0001
+        );
+        $this->assertNotNull($returnedLotRow, 'دفعة مرتجع البيع ظاهرة في شاشة الأرصدة');
         $this->assertEqualsWithDelta(10150.0, (float) $purchaseBatchRow['unit_cost'], 0.01, 'تكلفة الدفعة شاملة التكاليف');
 
         // سلسلة الأرصدة عبر المحرك الحقيقي (تم التحقق منها في كل خطوة أعلاه):
@@ -760,7 +785,9 @@ class UnitsDistributionE2EFlowTest extends TestCase
 
         /* ══════════ السيناريو 12: كشف الحساب وتقارير الفواتير ══════════ */
         // فاتورة البيع من التوزيع تظهر في كشف حساب عميل1 بمبلغ 300,000
-        $stmt = $this->getJson("/reports/data/account-statement?account_id={$this->customerAccountIds[1]}&date_from=2026-11-01&date_to=2026-11-30")
+        // فاتورة التوزيع تُؤرَّخ بتاريخ التوزيع الفعلي (لا now)، فيجب أن يقع
+        // ضمن نطاق كشف الحساب. النطاق مغطى لليوم احتياطاً.
+        $stmt = $this->getJson("/reports/data/account-statement?account_id={$this->customerAccountIds[1]}&date_from=2026-11-01&date_to=" . now()->toDateString())
             ->assertOk();
         $this->assertTrue((bool) ($stmt->json('success') ?? true));
         $stmtRows = collect($stmt->json('rows') ?? collect($stmt->json('data.rows') ?? []));
@@ -775,8 +802,10 @@ class UnitsDistributionE2EFlowTest extends TestCase
         $this->assertStringContainsString('1015000', str_replace([',', '.00'], '', $pFlat), 'الإجمالي شامل التكاليف');
         $this->assertStringContainsString('S900', $pFlat, 'المورد ظاهر في التقرير');
 
-        // تقرير فواتير البيع يعكس فاتورة التوزيع والمباشرة
-        $sReport = $this->getJson('/reports/data/sales-invoices?date_from=2026-11-01&date_to=2026-11-30')->assertOk();
+        // تقرير فواتير البيع يعكس فاتورة التوزيع والمباشرة.
+        // فواتير التوزيع تُؤرَّخ بتاريخ الإصدار (اليوم) لا بتاريخ التوزيع،
+        // لذا النطاق يغطي اليوم؛ وضيق النطاق كان يُسقط فاتورة الـ300,000.
+        $sReport = $this->getJson('/reports/data/sales-invoices?date_from=2026-11-01&date_to=' . now()->toDateString())->assertOk();
         $sFlat = str_replace([',', '.00'], '', json_encode($sReport->json()));
         $this->assertStringContainsString('300000', $sFlat);
         $this->assertStringContainsString('135000', $sFlat);
@@ -788,7 +817,10 @@ class UnitsDistributionE2EFlowTest extends TestCase
 
         // صفوف توزيع 1 (كل سطر تفصيل = صف) — مجموع line_total = 152,250
         $dist1Code = Distribution::find($dist1Id)->code;
-        $dist1DashRows = $distributionRows->filter(fn ($r) => str_contains((string) ($r['statement'] ?? ''), $dist1Code));
+        // كود التوزيع رقم متسلسل قصير ("1") — المطابقة النصية المباشرة كانت
+        // تلتقط «مرتجع شراء رقم 1» أيضاً. نطابق عبارة التوزيع كاملة.
+        $dist1Marker = 'توزيع رقم ' . $dist1Code;
+        $dist1DashRows = $distributionRows->filter(fn ($r) => str_contains((string) ($r['statement'] ?? ''), $dist1Marker));
         $this->assertFalse($dist1DashRows->isEmpty(), "توزيع E2E ({ $dist1Code}) ظاهر في جدول التوزيع");
         $this->assertEqualsWithDelta(
             152250.0,

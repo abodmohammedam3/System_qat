@@ -79,13 +79,15 @@
                 <!-- سعر الصرف -->
                 <div class="col-md-3">
                     <label for="ExchangeRate" class="form-label">سعر الصرف</label>
-                    <input type="number"
-                           step="0.000001"
+                    <input type="text"
+                           inputmode="decimal"
                            class="form-control"
                            id="ExchangeRate"
                            name="exchangeRate"
+                           placeholder="1"
                            readonly
-                           tabindex="-1">
+                           tabindex="-1"
+                           style="background-color: var(--bs-tertiary-bg); cursor: not-allowed;">
                 </div>
 
                 <!-- المبلغ -->
@@ -93,13 +95,12 @@
                     <label for="Amount" class="form-label">
                         المبلغ <span class="text-danger">*</span>
                     </label>
-                    <input type="number"
+                    <input type="text"
+                           inputmode="decimal"
                            class="form-control"
                            id="Amount"
                            name="amount"
                            placeholder="0.00"
-                           step="0.01"
-                           min="0"
                            required>
                     <div class="invalid-feedback">
                         المبلغ مطلوب وقيمته يجب أن تكون أكبر من صفر.
@@ -133,13 +134,22 @@
     <!-- المبلغ كتابة -->
     <div class="col-md-8">
         <div class="card h-100">
-            <div class="card-body">
-                <label class="form-label" for="AmountWords">المبلغ كتابة</label>
-                <textarea class="form-control amount-words"
-                          id="AmountWords"
-                          name="amountWords"
-                          rows="2"
-                          readonly></textarea>
+            <div class="card-body d-flex flex-column justify-content-between">
+                <div>
+                    <label class="form-label" for="AmountWords">المبلغ كتابة</label>
+                    <textarea class="form-control amount-words"
+                              id="AmountWords"
+                              name="amountWords"
+                              rows="2"
+                              readonly></textarea>
+                </div>
+
+                <div class="d-flex justify-content-start align-items-center mt-3 pt-2 border-top small text-muted">
+                    <div>
+                        <span class="me-1">الحالة:</span>
+                        <span class="badge bg-secondary" id="VoucherStatusBadge">مسودة</span>
+                    </div>
+                </div>
             </div>
         </div>
     </div>

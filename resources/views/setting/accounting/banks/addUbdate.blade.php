@@ -53,13 +53,13 @@
 
                         <div class="col-md-6">
                             <label for="exchangeRate" class="form-label">سعر الصرف</label>
-                            <input type="text" class="form-control" id="exchangeRate" readonly
+                            <input type="text" inputmode="decimal" class="form-control" id="exchangeRate" readonly
                                    placeholder="يتم جلبه من العملة">
                         </div>
 
                         <div class="col-md-6">
                             <label for="accountNumber" class="form-label">رقم الحساب البنكي</label>
-                            <input type="text" class="form-control" id="accountNumber"
+                            <input type="text" inputmode="decimal" class="form-control" id="accountNumber"
                                    maxlength="50" placeholder="مثال: 1234567890">
                             <div class="form-text">رقم الحساب لدى البنك نفسه.</div>
                         </div>

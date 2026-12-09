@@ -236,18 +236,19 @@
         </td>
 
         <td>
-            <input type="number" class="form-control form-control-sm row-price" readonly tabindex="-1">
+            <input type="text" inputmode="decimal" class="form-control form-control-sm row-price" readonly tabindex="-1">
         </td>
 
         <td>
-            <input type="number" class="form-control form-control-sm row-available bg-light text-primary fw-bold" readonly tabindex="-1">
+            <input type="text" inputmode="decimal" class="form-control form-control-sm row-available bg-light text-primary fw-bold" readonly tabindex="-1">
         </td>
 
         <td>
             <input
-                type="number"
+                type="text"
+                inputmode="decimal"
                 class="form-control form-control-sm row-measure border-primary fw-bold"
-                value="0" min="0" step="0.001"
+                value="0"
                 disabled
                 oninput="calculateSalesReturnRow(this)"
             >
@@ -255,16 +256,17 @@
 
         <td>
             <input
-                type="number"
+                type="text"
+                inputmode="decimal"
                 class="form-control form-control-sm row-discount border-success"
-                value="0" min="0" step="0.01"
+                value="0"
                 disabled
                 oninput="calculateSalesReturnRow(this)"
             >
         </td>
 
         <td>
-            <input type="number" class="form-control form-control-sm row-total" value="0.00" readonly tabindex="-1">
+            <input type="text" inputmode="decimal" class="form-control form-control-sm row-total" value="0.00" readonly tabindex="-1">
         </td>
 
         <td>

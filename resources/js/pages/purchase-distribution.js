@@ -35,6 +35,13 @@ document.addEventListener('DOMContentLoaded', () => {
         modalInvoiceId: null,
     };
 
+    const $ = (id) => document.getElementById(id);
+    const num = (v) => { const n = parseFloat(v); return isNaN(n) ? 0 : n; };
+    const fmt = (v, d = 2) => num(v).toFixed(d);
+    const escapeHtml = (s) => String(s ?? '').replace(/[&<>"']/g, (c) =>
+        ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    const debounce = (fn, ms) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
+
     // ============================================================
     // الوحدات: التصنيف المخزن unit_type هو المرجع (مطابق للخادم):
     //   - weight       : conversion_factor = عدد الجرامات للوحدة الواحدة
@@ -50,15 +57,6 @@ document.addEventListener('DOMContentLoaded', () => {
 
     const isPieceUnitId = isCountingUnitId; // توثيق: وحدة العدّ = "الحبة/القطعة"
 
-    const unitNameById = (unitId) => unitById(unitId)?.UnitName || '';
-
-    /**
-     * وزن الوحدة بالجرام حسب نوعها المُخزن — مطابقة لـ unitFactorGrams
-     * في PurchaseDistributionController:
-     *   counting → وزن الحبة المُدخل (null إن لم يُدخل)
-     *   weight   → conversion_factor
-     *   unclassified → null (تحويل مرفوض)
-     */
     const gramsForUnit = (unitId, pieceWeightGrams) => {
         const u = unitById(unitId);
         if (!u) return null;
@@ -71,15 +69,13 @@ document.addEventListener('DOMContentLoaded', () => {
             const f = parseFloat(u.conversion_factor);
             return f > 0 ? f : null;
         }
-        return null; // unclassified — تحويل مرفوض
+        return null;
     };
 
-    /** الوحدة الافتراضية (المرجعية) للدفعة = وحدة الصنف في فاتورة الشراء */
     function batchUnitId(item) {
         return item?.unit_id ?? null;
     }
 
-    /** اكتشاف معرف وحدة العدّ النشطة ديناميكياً من قاعدة البيانات (unit_type=counting) */
     function defaultCountingUnitId(item) {
         const activeCounting = (state.unitsCache || []).find(
             u => (u.is_active === undefined || parseInt(u.is_active, 10) === 1 || u.is_active === true)
@@ -94,7 +90,6 @@ document.addEventListener('DOMContentLoaded', () => {
         return batchUnitId(item);
     }
 
-    /** جلب وحدات القياس مرة واحدة */
     async function ensureUnitsCache() {
         if (state.unitsCache) return state.unitsCache;
         try {
@@ -109,7 +104,6 @@ document.addEventListener('DOMContentLoaded', () => {
         return state.unitsCache;
     }
 
-    /** جلب أنواع الأصناف مرة واحدة (عمود النوع في نافذة التوزيع إلزامي) */
     async function ensureTypesCache() {
         if (state.typesCache) return state.typesCache;
         try {
@@ -124,14 +118,10 @@ document.addEventListener('DOMContentLoaded', () => {
         return state.typesCache;
     }
 
-    /** الوحدة المختارة حاليًا لصف معين — الافتراضي وحدة العدّ */
     function chosenUnitIdForRow(row, item) {
         return row?.unitId ?? defaultCountingUnitId(item) ?? batchUnitId(item) ?? null;
     }
 
-    /** الوحدات المتاحة للعرض في القائمة — بوحدة النوع (unit_type):
-        *  الدفعة نفسها دائماً، ووحدات الوزن ذات معامل صالح، ووحدات العدّ؛
-        *  الوحدات غير المصنفة تُستبعد (وتُستبعد كل شيء عند دفعة غير مصنفة). */
     function availableUnitOptions(item) {
         const base = batchUnitId(item);
         const all = state.unitsCache || [];
@@ -140,24 +130,17 @@ document.addEventListener('DOMContentLoaded', () => {
         (all || []).forEach(u => {
             const uid = u.UnitID;
             if (String(uid) === String(base)) { out.push(u); return; }
-            if (baseType === 'unclassified') return;          // دفعة غير مصنفة → الوحدة نفسها فقط
+            if (baseType === 'unclassified') return;
             const t = u.unit_type || 'unclassified';
-            if (t === 'unclassified') return;                 // غير مصنفة لا تشارك
-            if (t === 'weight' && !(parseFloat(u.conversion_factor) > 0)) return; // وزن بلا معامل صالح
-            out.push(u);                                      // weight بمعامل صالح أو counting
+            if (t === 'unclassified') return;
+            if (t === 'weight' && !(parseFloat(u.conversion_factor) > 0)) return;
+            out.push(u);
         });
         if (!out.length && base !== null) {
             out.push({ UnitID: base, UnitName: item.unit_name || '' });
         }
         return out;
     }
-
-    const $ = (id) => document.getElementById(id);
-    const num = (v) => { const n = parseFloat(v); return isNaN(n) ? 0 : n; };
-    const fmt = (v, d = 2) => num(v).toFixed(d);
-    const escapeHtml = (s) => String(s ?? '').replace(/[&<>"']/g, (c) =>
-        ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-    const debounce = (fn, ms) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
 
     async function api(url, opts = {}) {
         const res = await fetch(url, {
@@ -202,10 +185,10 @@ document.addEventListener('DOMContentLoaded', () => {
         if (!badge) return;
         if (state.distributionId) {
             badge.className = 'badge bg-warning-subtle text-warning';
-            badge.innerHTML = `<i class="bi bi-pencil-square"></i> وضع التعديل`;
+            badge.innerHTML = `<i class="bi bi-pencil-square me-1"></i> وضع التعديل`;
         } else {
             badge.className = 'badge bg-success-subtle text-success';
-            badge.innerHTML = `<i class="bi bi-plus-circle"></i> توزيع جديد`;
+            badge.innerHTML = `<i class="bi bi-plus-circle me-1"></i> توزيع جديد`;
         }
     }
 
@@ -219,7 +202,9 @@ document.addEventListener('DOMContentLoaded', () => {
     function activateMainTab(name) {
         if (!mainTabsEl || !mainTabsPanes?.[name]) return;
         mainTabsEl.querySelectorAll('.nav-link').forEach(t => {
-            t.classList.toggle('active', t.dataset.tab === name);
+            const active = t.dataset.tab === name;
+            t.classList.toggle('active', active);
+            t.setAttribute('aria-selected', active ? 'true' : 'false');
         });
         Object.entries(mainTabsPanes).forEach(([k, el]) => {
             el?.classList.toggle('d-none', k !== name);
@@ -322,6 +307,7 @@ document.addEventListener('DOMContentLoaded', () => {
         }
         loadInvoices();
     }
+
     function hideInvoiceModal() {
         const modalEl = $('invoicePickerModal');
         if (invoiceModalInstance) invoiceModalInstance.hide();
@@ -363,7 +349,7 @@ document.addEventListener('DOMContentLoaded', () => {
         } catch (e) {
             const errEl = $('invoiceError');
             if (errEl) {
-                errEl.innerHTML = `<i class="bi bi-exclamation-triangle"></i> ${escapeHtml('فشل: ' + e.message)}`;
+                errEl.innerHTML = `<i class="bi bi-exclamation-triangle me-1"></i> ${escapeHtml('فشل: ' + e.message)}`;
                 errEl.classList.remove('d-none');
             }
         } finally {
@@ -383,11 +369,11 @@ document.addEventListener('DOMContentLoaded', () => {
             tr.style.cursor = already ? 'default' : 'pointer';
             if (already) tr.classList.add('table-secondary');
             tr.innerHTML = `
-                <td class="text-muted">${i + 1}</td>
+                <td class="text-muted text-center">${i + 1}</td>
                 <td class="fw-semibold">${escapeHtml(inv.invoice_number ?? inv.id)}</td>
-                <td class="text-muted">${escapeHtml(inv.invoice_date ?? '—')}</td>
+                <td class="text-muted text-center">${escapeHtml(inv.invoice_date ?? '—')}</td>
                 <td>${escapeHtml(inv.supplier ?? '—')}</td>
-                <td class="text-end fw-semibold">${fmt(inv.total)}</td>
+                <td class="text-end fw-semibold" dir="ltr">${fmt(inv.total)}</td>
             `;
             if (!already) tr.addEventListener('click', () => selectInvoice(inv));
             body.appendChild(tr);
@@ -498,7 +484,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 </button>
                 <button type="button"
                         class="btn btn-sm ${isActive ? 'btn-primary' : 'btn-outline-secondary'} rounded-start-0 border-start-0 px-2"
-                        data-close-id="${inv.id}" title="حذف الفاتورة">
+                        data-close-id="${inv.id}" title="حذف الفاتورة" aria-label="حذف الفاتورة">
                     <i class="bi bi-x-lg"></i>
                 </button>
             `;
@@ -571,7 +557,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 <td style="width:36px">
                     <button type="button"
                             class="btn btn-sm ${hasAlloc ? 'btn-primary' : 'btn-outline-primary'}"
-                            data-open-modal="${item.id}" title="توزيع">
+                            data-open-modal="${item.id}" title="توزيع" aria-label="توزيع">
                         <i class="bi bi-sliders"></i>
                     </button>
                 </td>
@@ -579,12 +565,12 @@ document.addEventListener('DOMContentLoaded', () => {
                 <td>${escapeHtml(item.type_name || '—')}</td>
                 <td>${escapeHtml(item.unit_name || '—')}</td>
                 <td class="small text-muted">${escapeHtml(item.code || '—')}</td>
-                <td class="text-end">${fmt(item.quantity, 3)}</td>
-                <td class="text-end fw-semibold ${remaining <= 0 ? 'text-danger' : 'text-success'}">
+                <td class="text-end" dir="ltr">${fmt(item.quantity, 3)}</td>
+                <td class="text-end fw-semibold ${remaining <= 0 ? 'text-danger' : 'text-success'}" dir="ltr">
                     ${fmt(remaining, 3)}
                 </td>
-                <td class="text-end text-muted">${fmt(item.unit_cost)}</td>
-                <td class="text-end text-muted">${fmt(item.sale_price)}</td>
+                <td class="text-end text-muted" dir="ltr">${fmt(item.unit_cost)}</td>
+                <td class="text-end text-muted" dir="ltr">${fmt(item.sale_price)}</td>
             `;
             body.appendChild(tr);
         });
@@ -595,6 +581,10 @@ document.addEventListener('DOMContentLoaded', () => {
 
     let allocationModalInstance = null;
     let allowAllocationModalClose = false;
+
+    $('allocationModal')?.addEventListener('hidden.bs.modal', () => {
+        allowAllocationModalClose = false;
+    });
 
     $('allocationModal')?.addEventListener('hide.bs.modal', async (e) => {
         if (allowAllocationModalClose) return;
@@ -712,8 +702,6 @@ document.addEventListener('DOMContentLoaded', () => {
         return rows.reduce((s, r) => s + num(r.quantityBase), 0);
     }
 
-    /** تحويل كمية صف بالوحدة المختارة إلى وحدة الدفعة — مطابقة للخادم:
-        *  الكمية الأساسية = الكمية × جرامات المختار ÷ جرامات الدفعة */
     function convertRowToBatchQty(row, item) {
         const qtyEntered = Math.max(0, num(row.quantity));
         const unitId = chosenUnitIdForRow(row, item);
@@ -725,15 +713,11 @@ document.addEventListener('DOMContentLoaded', () => {
         const gf = gramsForUnit(unitId, num(row.unitWeightGrams));
         const gt = gramsForUnit(batch, num(row.unitWeightGrams));
 
-        // التحويل غير ممكن (وحدة غير مصنفة / وزن عدّ ناقص) —
-        // نعيد الكمية كما هي والخادم سيرفض الحفظ برسالة واضحة
         if (gf === null || gt === null || gt <= 0) return qtyEntered;
 
         return (qtyEntered * gf) / gt;
     }
 
-    /** حساب السعر التقديري للوحدة المختارة انطلاقاً من سعر الدفعة — مطابق للخادم:
-        *  سعر الوحدة المختارة = سعر الدفعة × (جرامات المختار ÷ جرامات الدفعة) */
     function defaultPriceForUnit(unitId, weightGrams, item) {
         const batchPrice = num(item.sale_price);
         const batch = batchUnitId(item);
@@ -746,7 +730,6 @@ document.addEventListener('DOMContentLoaded', () => {
         return batchPrice * (gf / gt);
     }
 
-    /** إضافة صف جديد للعميل نفسه على الصنف المفتوح */
     function addRowForCustomer(itemId, customerId) {
         const item = findItem(itemId);
         if (!item) return;
@@ -908,12 +891,12 @@ document.addEventListener('DOMContentLoaded', () => {
                 </td>
                 <td class="text-center text-nowrap">
                     <button type="button" class="btn btn-sm btn-link text-success p-0 me-1 alloc-add-row"
-                            data-customer="${r.customerId}" title="إضافة صف آخر لنفس العميل">
+                            data-customer="${r.customerId}" title="إضافة صف آخر لنفس العميل" aria-label="إضافة صف آخر لنفس العميل">
                         <i class="bi bi-plus-circle"></i>
                     </button>
                     ${locked ? '' : `
                     <button type="button" class="btn btn-sm btn-link text-danger p-0 alloc-remove"
-                            data-row-id="${r.rowId}" title="حذف الصف">
+                            data-row-id="${r.rowId}" title="حذف الصف" aria-label="حذف الصف">
                         <i class="bi bi-x-lg"></i>
                     </button>`}
                 </td>
@@ -1241,7 +1224,7 @@ document.addEventListener('DOMContentLoaded', () => {
             const th = document.createElement('th');
             th.className = 'multi-check-col';
             th.style.width = '40px';
-            th.innerHTML = `<input type="checkbox" class="form-check-input" id="AccountPickerSelectAll" title="تحديد الكل">`;
+            th.innerHTML = `<input type="checkbox" class="form-check-input" id="AccountPickerSelectAll" title="تحديد الكل" aria-label="تحديد الكل">`;
             headerRow.insertBefore(th, headerRow.firstChild);
 
             th.querySelector('#AccountPickerSelectAll')?.addEventListener('change', (e) => {
@@ -1259,11 +1242,11 @@ document.addEventListener('DOMContentLoaded', () => {
             footer.className = 'd-flex justify-content-between align-items-center mt-3 pt-3 border-top';
             footer.innerHTML = `
                 <div class="text-muted small">
-                    <i class="bi bi-check2-square"></i>
+                    <i class="bi bi-check2-square me-1"></i>
                     المحدد: <span class="fw-bold text-primary" id="AccountPickerSelectedCount">0</span>
                 </div>
                 <button type="button" class="btn btn-success" id="AccountPickerAddSelected" disabled>
-                    <i class="bi bi-check2-circle"></i> إضافة المحددين
+                    <i class="bi bi-check2-circle me-1"></i> إضافة المحددين
                 </button>
             `;
             body.appendChild(footer);
@@ -1328,7 +1311,7 @@ document.addEventListener('DOMContentLoaded', () => {
         if ($('AccountPickerSearch')) $('AccountPickerSearch').value = '';
         if ($('AccountPickerResults')) {
             $('AccountPickerResults').innerHTML = `
-                <tr><td colspan="6" class="text-center text-muted py-4">ابدأ البحث</td></tr>`;
+                <tr><td colspan="5" class="text-center text-muted py-4">ابدأ البحث</td></tr>`;
         }
         if ($('AccountPickerTitle')) $('AccountPickerTitle').textContent = 'اختيار عملاء (متعدد)';
         updateSelectedCount();
@@ -1372,14 +1355,14 @@ document.addEventListener('DOMContentLoaded', () => {
 
         if (term.length > 0 && term.length < 2) {
             results.innerHTML = `
-                <tr><td colspan="6" class="text-center text-muted py-4">
+                <tr><td colspan="5" class="text-center text-muted py-4">
                     اكتب حرفين على الأقل للبحث.
                 </td></tr>`;
             return;
         }
 
         results.innerHTML = `
-            <tr><td colspan="6" class="text-center text-muted py-4">
+            <tr><td colspan="5" class="text-center text-muted py-4">
                 <div class="spinner-border spinner-border-sm text-primary"></div>
                 <span class="ms-2">جارٍ التحميل...</span>
             </td></tr>`;
@@ -1389,7 +1372,7 @@ document.addEventListener('DOMContentLoaded', () => {
             const rows = res.data || [];
             if (!rows.length) {
                 results.innerHTML = `
-                    <tr><td colspan="6" class="text-center text-muted py-4">
+                    <tr><td colspan="5" class="text-center text-muted py-4">
                         لا نتائج مطابقة.
                     </td></tr>`;
                 return;
@@ -1426,7 +1409,7 @@ document.addEventListener('DOMContentLoaded', () => {
                         </div>
                     </td>
                     <td class="d-none"></td>
-                    <td>${escapeHtml(c.phone || '—')}</td>
+                    <td dir="ltr" class="text-end">${escapeHtml(c.phone || '—')}</td>
                 `;
 
                 if (!alreadyAdded) {
@@ -1449,7 +1432,7 @@ document.addEventListener('DOMContentLoaded', () => {
             updateSelectedCount();
         } catch (e) {
             results.innerHTML = `
-                <tr><td colspan="6" class="text-center text-danger py-4">
+                <tr><td colspan="5" class="text-center text-danger py-4">
                     فشل: ${escapeHtml(e.message)}
                 </td></tr>`;
         }
@@ -1597,7 +1580,6 @@ document.addEventListener('DOMContentLoaded', () => {
             return;
         }
 
-        // تأكد من توفر قوائم الوحدات والأنواع قبل البناء
         await ensureUnitsCache();
         await ensureTypesCache();
 
@@ -1623,7 +1605,6 @@ document.addEventListener('DOMContentLoaded', () => {
                     errors.push(`${label}: وزن الحبة بالجرام إلزامي عند اختيار وحدة عدّ.`);
                 }
 
-                // إرسال الصفوف غير المفوترة للحفظ (الخادم يحمي الصفوف المفوترة)
                 if (r.isInvoiced) return;
 
                 details.push({
@@ -1794,6 +1775,11 @@ document.addEventListener('DOMContentLoaded', () => {
     if ($('distributionDate') && !$('distributionDate').value) {
         $('distributionDate').value = new Date().toISOString().slice(0, 10);
     }
+
+    Promise.all([ensureUnitsCache(), ensureTypesCache()]).then(() => {
+        renderItems();
+        renderSummary();
+    });
 
     const urlId = new URLSearchParams(window.location.search).get('id');
     if (urlId) loadExisting(urlId);

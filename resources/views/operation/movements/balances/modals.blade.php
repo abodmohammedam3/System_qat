@@ -9,7 +9,7 @@
 {{-- نافذة الفرز / تحويل الوحدات                         --}}
 {{-- ===================================================== --}}
 <div class="modal fade" id="sortingFromBalanceModal" tabindex="-1" aria-hidden="true">
-    <div class="modal-dialog modal-dialog-centered">
+    <div class="modal-dialog modal-dialog-centered modal-lg">
         <div class="modal-content">
 
             <div class="modal-header bg-light">
@@ -22,6 +22,7 @@
 
             <div class="modal-body">
 
+                {{-- معلومات الصنف والرصيد --}}
                 <div class="alert alert-info py-2 mb-3">
                     <div class="d-flex justify-content-between">
                         <span><strong>الصنف:</strong> <span id="sortingItemName">—</span></span>
@@ -32,51 +33,83 @@
                         <span><strong>الكمية المتاحة:</strong> <span id="sortingAvailable">0</span> <span id="sortingAvailableUnit"></span></span>
                     </div>
                     <div class="d-flex justify-content-between mt-1">
-                        <span><strong>الرعوي:</strong> <span id="sortingSupplierName">—</span></span>
-                    </div>
-                    <div class="d-flex justify-content-between mt-1">
+                        <span><strong>المورد:</strong> <span id="sortingSupplierName">—</span></span>
                         <span><strong>تكلفة الوحدة:</strong> <span id="sortingUnitCost">0</span></span>
                     </div>
                 </div>
 
-                {{-- الوحدات: من / إلى --}}
+                {{-- وحدات المصدر والناتج --}}
                 <div class="row g-3 mb-3">
                     <div class="col-md-6">
-                        <label class="form-label">من وحدة <span class="text-danger">*</span></label>
-                        <select id="sortingFromUnit" class="form-select" onchange="calculateSortingFromBalance()"></select>
+                        <label class="form-label" for="sortingFromUnit">وحدة المصدر <span class="text-danger">*</span></label>
+                        <select id="sortingFromUnit" class="form-select"></select>
+                        <div class="form-text">تُخصم الكمية من هذه الوحدة.</div>
                     </div>
                     <div class="col-md-6">
-                        <label class="form-label">إلى وحدة <span class="text-danger">*</span></label>
-                        <select id="sortingToUnit" class="form-select" onchange="calculateSortingFromBalance()"></select>
+                        <label class="form-label" for="sortingToUnit">وحدة الناتج <span class="text-danger">*</span></label>
+                        <select id="sortingToUnit" class="form-select"></select>
+                        <div class="form-text">تُضاف الوحدات الناتجة بهذه الوحدة.</div>
                     </div>
                 </div>
 
+                {{-- وزن/مقدار الوحدة الواحدة --}}
+                <div class="row g-3 mb-3 d-none" id="sortingPieceWeightWrap">
+                    <div class="col-md-6">
+                        <label class="form-label" for="sortingPieceWeight">
+                            مقدار الوحدة الناتجة (وزن الوحدة الواحدة) <span class="text-danger">*</span>
+                        </label>
+                        <input
+                            type="text"
+                            inputmode="decimal"
+                            class="form-control"
+                            id="sortingPieceWeight"
+                            placeholder="مثال: 400"
+                        >
+                    </div>
+                    <div class="col-md-6">
+                        <label class="form-label" for="sortingPieceWeightUnit">وحدة قياس المقدار <span class="text-danger">*</span></label>
+                        <select id="sortingPieceWeightUnit" class="form-select"></select>
+                        <div class="form-text">400 جرام = 0.4 كيلو — القيمتان متكافئتان.</div>
+                    </div>
+                </div>
+
+                {{-- كمية المصدر المراد فرزها --}}
                 <div class="row g-3">
                     <div class="col-md-6">
-                        <label class="form-label">الكمية المصدر <span class="text-danger">*</span></label>
+                        <label class="form-label" for="sortingInputQty">كمية المصدر المراد فرزها <span class="text-danger">*</span></label>
                         <input
-                            type="number"
+                            type="text"
+                            inputmode="decimal"
                             class="form-control"
                             id="sortingInputQty"
-                            step="0.001"
-                            min="0.001"
-                            oninput="calculateSortingFromBalance()"
                         >
                     </div>
                     <div class="col-md-6">
-                        <label class="form-label">الكمية الناتجة <span class="text-danger">*</span></label>
+                        <label class="form-label" for="sortingOutputQty">عدد الوحدات الكاملة الناتجة</label>
                         <input
-                            type="number"
-                            class="form-control"
+                            type="text"
+                            class="form-control bg-light fw-bold text-success text-center"
                             id="sortingOutputQty"
-                            step="0.001"
-                            min="0.001"
-                            oninput="calculateSortingFromBalance()"
+                            readonly
+                            tabindex="-1"
+                            dir="ltr"
                         >
+                        <div class="form-text">يحسبه النظام من مقدار الوحدة — وحدات كاملة فقط.</div>
                     </div>
                 </div>
 
-                <div class="alert alert-success mt-3 py-2">
+                {{-- نتيجة الحساب --}}
+                <div class="alert alert-success mt-3 py-2 mb-2">
+                    <div class="d-flex justify-content-between">
+                        <span>إجمالي كمية المصدر المستخدمة:</span>
+                        <strong><span id="sortingUsedSource">0</span> <span id="sortingUsedUnitLabel"></span></strong>
+                    </div>
+                    <div class="d-flex justify-content-between mt-1">
+                        <span>الكمية المتبقية في المصدر (لم تدخل الفرز):</span>
+                        <strong><span id="sortingRemainingSource">0</span> <span id="sortingRemainingUnitLabel"></span></strong>
+                    </div>
+                    <div class="text-muted small mt-1" id="sortingRemainingHint"></div>
+                    <hr class="my-2">
                     <div class="d-flex justify-content-between">
                         <span>تكلفة الوحدة الناتجة:</span>
                         <strong id="sortingResultUnitCost">0.00</strong>
@@ -87,18 +120,21 @@
                     </div>
                 </div>
 
+                <div class="alert alert-warning py-2 d-none" id="sortingCalcNotice"></div>
+
+                {{-- الأسعار --}}
                 <div class="row g-3 mt-2">
                     <div class="col-md-4">
-                        <label class="form-label">سعر البيع للوحدة الناتجة</label>
-                        <input type="number" class="form-control" id="sortingSalePrice" step="0.01" min="0">
+                        <label class="form-label" for="sortingSalePrice">سعر البيع للوحدة الناتجة</label>
+                        <input type="text" inputmode="decimal" class="form-control" id="sortingSalePrice">
                     </div>
                     <div class="col-md-4">
-                        <label class="form-label">الحد الأدنى</label>
-                        <input type="number" class="form-control" id="sortingMinPrice" step="0.01" min="0">
+                        <label class="form-label" for="sortingMinPrice">الحد الأدنى</label>
+                        <input type="text" inputmode="decimal" class="form-control" id="sortingMinPrice">
                     </div>
                     <div class="col-md-4">
-                        <label class="form-label">الحد الأعلى</label>
-                        <input type="number" class="form-control" id="sortingMaxPrice" step="0.01" min="0">
+                        <label class="form-label" for="sortingMaxPrice">الحد الأعلى</label>
+                        <input type="text" inputmode="decimal" class="form-control" id="sortingMaxPrice">
                     </div>
                 </div>
 
@@ -108,7 +144,7 @@
                 <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">إلغاء</button>
                 <button type="button" class="btn btn-primary" id="btnSaveSorting" onclick="saveSortingFromBalance()">
                     <i class="bi bi-check-lg"></i>
-                    حفظ الفرز
+                    تنفيذ الفرز
                 </button>
             </div>
 
@@ -149,12 +185,12 @@
 
                 <div class="mb-3">
                     <label class="form-label">سعر البيع</label>
-                    <input type="number" class="form-control" id="pricingSalePrice" step="0.01" min="0">
+                    <input type="text" inputmode="decimal" class="form-control" id="pricingSalePrice">
                 </div>
 
                 <div class="mb-2">
                     <label class="form-label">الحد الأعلى</label>
-                    <input type="number" class="form-control" id="pricingMaxPrice" step="0.01" min="0">
+                    <input type="text" inputmode="decimal" class="form-control" id="pricingMaxPrice">
                 </div>
 
                 <div class="form-text">

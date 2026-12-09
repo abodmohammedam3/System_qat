@@ -10,6 +10,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Validator;
+use Illuminate\Validation\ValidationException;
 
 class InventoryMovementController extends Controller
 {
@@ -141,14 +142,12 @@ class InventoryMovementController extends Controller
             ], 422);
         }
 
-        if ($request->filled('source_type') && $request->filled('source_id')) {
-            $exists = InventoryMovement::where('source_type', $request->input('source_type'))
-                ->where('source_id', $request->input('source_id'))
-                ->exists();
-
-            if ($exists) {
-                return response()->json(['message' => 'توجد حركة مرتبطة بنفس المصدر مسبقًا'], 409);
-            }
+        // الحركة اليدوية لا تُربط بمستند مصدر: مستندات البيع/الشراء/المرتجعات
+        // تُنشئ حركاتها داخل خدماتها، والفرز له مساره المستقل.
+        if ($request->filled('source_type') || $request->filled('source_id')) {
+            return response()->json([
+                'message' => 'الحركة اليدوية لا يمكن ربطها بمستند مصدر — استخدم شاشة المستند المختصة',
+            ], 422);
         }
 
         try {
@@ -160,6 +159,32 @@ class InventoryMovementController extends Controller
             $type      = $request->input('movement_type');
             $direction = InventoryMovement::directionForType($type);
             $statement = $this->buildMovementStatement($request, $nextNumber);
+
+            // منع الصرف بأكثر من المتاح — داخل نفس المعاملة وبعد قفل صفوف المخزون
+            if ($direction === InventoryMovement::DIRECTION_OUT) {
+                $detailRows = $request->input('details', []);
+
+                $this->inventoryService->lockStockRows(array_map(fn ($row) => [
+                    'item_id'      => $row['item_id'] ?? null,
+                    'warehouse_id' => $row['warehouse_id'] ?? null,
+                    'unit_id'      => $row['unit_id'] ?? null,
+                ], $detailRows));
+
+                foreach ($detailRows as $index => $row) {
+                    $requested = (float) ($row['quantity'] ?? 0);
+                    $available = $this->inventoryService->availableQuantity(
+                        (int) ($row['item_id'] ?? 0),
+                        (int) ($row['warehouse_id'] ?? 0),
+                        isset($row['unit_id']) && $row['unit_id'] !== '' ? (int) $row['unit_id'] : null
+                    );
+
+                    if ($requested - $available > 0.000001) {
+                        throw ValidationException::withMessages([
+                            "details.{$index}.quantity" => "الكمية المطلوبة ({$requested}) أكبر من المتاح ({$available})",
+                        ]);
+                    }
+                }
+            }
 
             $movement = InventoryMovement::create([
                 'display_id'      => (string) $nextNumber,
@@ -185,6 +210,12 @@ class InventoryMovementController extends Controller
                 'display_id'  => $movement->display_id,
             ], 201);
 
+        } catch (ValidationException $e) {
+            DB::rollBack();
+            return response()->json([
+                'message' => 'بيانات غير صحيحة',
+                'errors'  => $e->errors(),
+            ], 422);
         } catch (\Throwable $e) {
             DB::rollBack();
             return response()->json([
@@ -233,7 +264,9 @@ class InventoryMovementController extends Controller
             'input_unit_id'   => ['required', 'exists:units,UnitID'],
             'output_unit_id'  => ['required', 'exists:units,UnitID', 'different:input_unit_id'],
             'input_quantity'  => ['required', 'numeric', 'gt:0'],
-            'output_quantity' => ['required', 'numeric', 'gt:0'],
+            'output_quantity' => ['nullable', 'numeric', 'gt:0'],
+            'piece_weight'    => ['nullable', 'numeric', 'gt:0'],
+            'piece_weight_unit_id' => ['nullable', 'exists:units,UnitID'],
             'code'            => ['nullable', 'string', 'max:50'],
             'supplier_account_id' => ['nullable', 'exists:characcount,accountID'],
             'sale_price'      => ['nullable', 'numeric', 'min:0'],
@@ -253,8 +286,9 @@ class InventoryMovementController extends Controller
             'output_unit_id.different' => 'الوحدة الناتجة يجب أن تختلف عن الأصلية',
             'input_quantity.required'  => 'يجب إدخال الكمية المفرزة',
             'input_quantity.gt'        => 'الكمية المفرزة يجب أن تكون أكبر من صفر',
-            'output_quantity.required' => 'يجب إدخال عدد الوحدات الناتجة',
             'output_quantity.gt'       => 'عدد الوحدات الناتجة يجب أن يكون أكبر من صفر',
+            'piece_weight.gt'          => 'وزن/مقدار الوحدة الواحدة يجب أن يكون أكبر من صفر',
+            'piece_weight_unit_id.exists' => 'وحدة مقدار الوحدة غير موجودة',
         ]);
 
         $validator->after(function ($v) use ($request) {
@@ -289,7 +323,12 @@ class InventoryMovementController extends Controller
                 'input_unit_id'   => (int) $request->input('input_unit_id'),
                 'output_unit_id'  => (int) $request->input('output_unit_id'),
                 'input_quantity'  => (float) $request->input('input_quantity'),
-                'output_quantity' => (float) $request->input('output_quantity'),
+                'output_quantity' => $request->filled('output_quantity')
+                    ? (float) $request->input('output_quantity') : null,
+                'piece_weight'    => $request->filled('piece_weight')
+                    ? (float) $request->input('piece_weight') : null,
+                'piece_weight_unit_id' => $request->filled('piece_weight_unit_id')
+                    ? (int) $request->input('piece_weight_unit_id') : null,
                 'code'            => $request->input('code'),
                 'supplier_account_id' => $request->filled('supplier_account_id')
                     ? (int) $request->input('supplier_account_id') : null,
@@ -314,138 +353,30 @@ class InventoryMovementController extends Controller
         }
     }
 
+    /**
+     * عكس فرز — كل المنطق في InventoryService::reverseSorting
+     * (معاملات + أقفال صفوف + قفل الحركة الأصلية لمنع العكس المزدوج).
+     */
     public function reverseSort(Request $request, string $documentNumber)
     {
         try {
-            return DB::transaction(function () use ($documentNumber) {
+            $result = $this->inventoryService->reverseSorting($documentNumber);
 
-                $movements = InventoryMovement::with('details')
-                    ->where('document_number', $documentNumber)
-                    ->where('source_type', InventoryMovement::SOURCE_SORTING)
-                    ->orderBy('movement_id')
-                    ->get();
+            if (empty($result['ok'])) {
+                return response()->json(
+                    ['message' => $result['message'] ?? 'تعذر عكس الفرز'],
+                    (int) ($result['code'] ?? 422)
+                );
+            }
 
-                if ($movements->count() < 2) {
-                    return response()->json(['message' => 'لم يتم العثور على عملية فرز صالحة بهذا الرقم'], 404);
-                }
+            return response()->json([
+                'success' => true,
+                'message' => $result['message'],
+                'data'    => $result['data'] ?? [],
+            ], 201);
 
-                $reversalDoc = 'REV-' . $documentNumber;
-                if (InventoryMovement::where('document_number', $reversalDoc)->exists()) {
-                    return response()->json(['message' => 'تم عكس هذه العملية مسبقًا'], 409);
-                }
-
-                $outMovement = $movements->firstWhere('direction', 'out');
-                $inMovement  = $movements->firstWhere('direction', 'in');
-                if (!$outMovement || !$inMovement) {
-                    return response()->json(['message' => 'بيانات عملية الفرز غير مكتملة'], 422);
-                }
-
-                $outDetail = $outMovement->details->first();
-                $inDetail  = $inMovement->details->first();
-                if (!$outDetail || !$inDetail) {
-                    return response()->json(['message' => 'تفاصيل عملية الفرز غير مكتملة'], 422);
-                }
-
-                $reverseSupplierId = $inDetail->supplier_account_id ? (int) $inDetail->supplier_account_id : null;
-
-                // ✅ فحص رصيد الوحدة الناتجة (لأنها ستُصرف عند العكس)
-                $this->inventoryService->lockStockRows([[
-                    'item_id'             => (int) $inDetail->item_id,
-                    'warehouse_id'        => (int) $inDetail->warehouse_id,
-                    'unit_id'             => (int) $inDetail->unit_id,
-                    'supplier_account_id' => $reverseSupplierId,
-                ]]);
-
-                $availableOutput = $reverseSupplierId !== null
-                    ? $this->inventoryService->availableQuantityForSupplier(
-                        (int) $inDetail->item_id, (int) $inDetail->warehouse_id, (int) $inDetail->unit_id, $reverseSupplierId
-                    )
-                    : $this->inventoryService->availableQuantity(
-                        (int) $inDetail->item_id, (int) $inDetail->warehouse_id, (int) $inDetail->unit_id
-                    );
-
-                if ($availableOutput < (float) $inDetail->quantity) {
-                    return response()->json([
-                        'message' => "لا يمكن عكس العملية — الرصيد الحالي ({$availableOutput}) أقل من المطلوب ({$inDetail->quantity})"
-                    ], 422);
-                }
-
-                $lastMovement = InventoryMovement::lockForUpdate()->orderByDesc('movement_id')->first();
-                $nextDisplayId = $lastMovement ? ((int) $lastMovement->display_id + 1) : 1;
-
-                // ✅ 1) أنشئ حركة OUT معكوسة (لإخراج الوحدات الناتجة من المخزون)
-                $reverseOutMovement = InventoryMovement::create([
-                    'display_id'      => (string) $nextDisplayId,
-                    'movement_type'   => InventoryMovement::TYPE_SORTING_OUT,
-                    'direction'       => InventoryMovement::DIRECTION_OUT,
-                    'movement_date'   => now()->format('Y-m-d'),
-                    'document_number' => $reversalDoc,
-                    'warehouse_id'    => $inDetail->warehouse_id,
-                    'statement'       => "عكس فرز {$documentNumber} - إخراج الوحدات الناتجة",
-                    'source_type'     => InventoryMovement::SOURCE_SORTING,
-                    'source_id'       => $outMovement->movement_id,
-                    'total'           => $inDetail->total,
-                ]);
-
-                InventoryMovementDetail::create([
-                    'movement_id'         => $reverseOutMovement->movement_id,
-                    'item_id'             => $inDetail->item_id,
-                    'type_id'             => $inDetail->type_id,
-                    'unit_id'             => $inDetail->unit_id,
-                    'code'                => $inDetail->code,
-                    'warehouse_id'        => $inDetail->warehouse_id,
-                    'supplier_account_id' => $inDetail->supplier_account_id,
-                    'quantity'            => $inDetail->quantity,
-                    'unit_cost'           => $inDetail->unit_cost,
-                    'total'               => $inDetail->total,
-                ]);
-
-                $nextDisplayId++;
-
-                // ✅ 2) أنشئ حركة IN معكوسة (لإرجاع الكمية الأصلية)
-                $reverseInMovement = InventoryMovement::create([
-                    'display_id'      => (string) $nextDisplayId,
-                    'movement_type'   => InventoryMovement::TYPE_SORTING_IN,
-                    'direction'       => InventoryMovement::DIRECTION_IN,
-                    'movement_date'   => now()->format('Y-m-d'),
-                    'document_number' => $reversalDoc,
-                    'warehouse_id'    => $outDetail->warehouse_id,
-                    'statement'       => "عكس فرز {$documentNumber} - إرجاع الكمية الأصلية",
-                    'source_type'     => InventoryMovement::SOURCE_SORTING,
-                    'source_id'       => $outMovement->movement_id,
-                    'total'           => $outDetail->total,
-                ]);
-
-                InventoryMovementDetail::create([
-                    'movement_id'         => $reverseInMovement->movement_id,
-                    'item_id'             => $outDetail->item_id,
-                    'type_id'             => $outDetail->type_id,
-                    'unit_id'             => $outDetail->unit_id,
-                    'code'                => $outDetail->code,
-                    'warehouse_id'        => $outDetail->warehouse_id,
-                    'supplier_account_id' => $outDetail->supplier_account_id,
-                    'quantity'            => $outDetail->quantity,
-                    'unit_cost'           => $outDetail->unit_cost,
-                    'total'               => $outDetail->total,
-                ]);
-
-                // ✅ 3) احذف الحركات الأصلية (بعد إنشاء المعكوسة)
-                foreach ($movements as $mov) {
-                    $mov->details()->delete();
-                    $mov->delete();
-                }
-
-                return response()->json([
-                    'success' => true,
-                    'message' => 'تم عكس الفرز بنجاح — الحركات الأصلية حُذفت',
-                    'data' => [
-                        'reversal_document_number' => $reversalDoc,
-                        'out_movement_id'          => $reverseOutMovement->movement_id,
-                        'in_movement_id'           => $reverseInMovement->movement_id,
-                    ],
-                ], 201);
-            });
-
+        } catch (ValidationException $e) {
+            return response()->json(['message' => 'بيانات غير صحيحة', 'errors' => $e->errors()], 422);
         } catch (\Throwable $e) {
             Log::error('Reverse sort failed', [
                 'message' => $e->getMessage(),
@@ -694,7 +625,8 @@ class InventoryMovementController extends Controller
                 'imd.item_id', 'imd.type_id', 'imd.warehouse_id', 'imd.unit_id', 'imd.supplier_account_id',
                 'ca.accName as supplier_name',
                 'imd.code', 'imd.quantity', 'imd.unit_cost', 'imd.sale_price', 'imd.min_price', 'imd.max_price',
-                'im.movement_type', 'im.document_number'
+                'imd.lot_source_detail_id',
+                'im.source_type', 'im.movement_type', 'im.document_number'
             )
             ->get();
 
@@ -702,58 +634,23 @@ class InventoryMovementController extends Controller
             return response()->json(['success' => true, 'data' => []]);
         }
 
-        $outDetails = DB::table('inventory_movement_details as imd')
-            ->join('inventory_movements as im', 'im.movement_id', '=', 'imd.movement_id')
-            ->where('im.direction', 'out')
-            ->where('im.movement_type', '!=', InventoryMovement::TYPE_SALE_DISTRIBUTION)
-            ->select(
-                'imd.item_id', 'imd.type_id', 'imd.warehouse_id', 'imd.unit_id', 'imd.supplier_account_id',
-                'imd.lot_source_detail_id', 'imd.quantity'
-            )
-            ->get();
+        // ✅ معادلة واحدة لحساب المتبقي من كل دفعة (مرتبط + خصم ظلّي
+        // للصادر التاريخي غير المرتبط) — نفس الدالة تُستخدم في العرض المفلتر.
+        $remainingById = $this->batchBalanceRemaining();
 
         $groupKeyOf = static function ($row): string {
-            $t = $row->type_id !== null ? $row->type_id : 'null';
+            // المفتاح بلا نوع: محرك المخزون يحتسب المتاح لكل
+            // (صنف/مخزن/وحدة/مورد) بلا نوع، وتوحيد المفتاح يمنع بقاء صادر
+            // تاريخي غير مرتبط بلا خصم. النوع يبقى فاصلاً في دمج الصفوف أدناه.
             $u = $row->unit_id !== null ? $row->unit_id : 'null';
             $s = $row->supplier_account_id !== null ? $row->supplier_account_id : 'null';
-            return "{$row->item_id}:{$t}:{$row->warehouse_id}:{$u}:{$s}";
+            return "{$row->item_id}:{$row->warehouse_id}:{$u}:{$s}";
         };
 
-        // 1) تجميع الصادر المرتبط بدفعة محددة (lot_source_detail_id) + الصادر العام للمجموعة
-        $outBySource = [];
-        $outByGroup  = [];
-        foreach ($outDetails as $o) {
-            $q = (float) $o->quantity;
-            if ($o->lot_source_detail_id !== null) {
-                $sid = (int) $o->lot_source_detail_id;
-                $outBySource[$sid] = ($outBySource[$sid] ?? 0.0) + $q;
-            } else {
-                $gk = $groupKeyOf($o);
-                $outByGroup[$gk] = ($outByGroup[$gk] ?? 0.0) + $q;
-            }
-        }
-
-        // 2) احتساب المتبقي لكل دفعة دخول (خصم المرتبط أولاً ثم FIFO للصادر العام)
-        $remainingById = [];
-        $inByGroup     = [];
         $sortDocByGroup = [];
 
         foreach ($inDetails as $in) {
-            $id  = (int) $in->movement_detail_id;
-            $gk  = $groupKeyOf($in);
-            $qty = (float) $in->quantity;
-
-            if (isset($outBySource[$id])) {
-                $deduct = min($qty, $outBySource[$id]);
-                $qty   -= $deduct;
-                $leftoverOut = $outBySource[$id] - $deduct;
-                if ($leftoverOut > 0.000001) {
-                    $outByGroup[$gk] = ($outByGroup[$gk] ?? 0.0) + $leftoverOut;
-                }
-            }
-
-            $remainingById[$id] = $qty;
-            $inByGroup[$gk][]   = $in;
+            $gk = $groupKeyOf($in);
 
             if ($in->movement_type === InventoryMovement::TYPE_SORTING_IN
                 && $in->document_number !== null
@@ -762,33 +659,37 @@ class InventoryMovementController extends Controller
             }
         }
 
-        foreach ($outByGroup as $gk => $outQty) {
-            if ($outQty <= 0.000001 || empty($inByGroup[$gk])) {
-                continue;
-            }
-            $remOut = $outQty;
-            foreach ($inByGroup[$gk] as $in) {
-                if ($remOut <= 0.000001) break;
-                $id = (int) $in->movement_detail_id;
-                $avail = $remainingById[$id] ?? 0.0;
-                if ($avail <= 0.000001) continue;
-                $take = min($avail, $remOut);
-                $remainingById[$id] = $avail - $take;
-                $remOut -= $take;
-            }
-        }
-
-        // 3) دمج الدفعات المتبقية ذات السعر والتكلفة المتطابقين فقط، وفصل الدفعات مختلفة السعر
+        // 3) دمج الدفعات المتبقية ذات المصدر والسعر والتكلفة المتطابقة فقط،
+        // وفصل الدفعات مختلفة السعر أو المصدر (شراء / مرتجع بيع / فرز).
         $activeBuckets = [];
+        $batchDetails  = [];
+
         foreach ($inDetails as $in) {
             $id  = (int) $in->movement_detail_id;
             $rem = $remainingById[$id] ?? 0.0;
             if ($rem <= 0.000001) continue;
 
+            // تفاصيل كل دفعة — تُعرض مع الصف المجمّع ولا تُدمج في قاعدة البيانات.
+            $batchDetails[$id] = [
+                'batch_id'            => $id,
+                'quantity'            => round($rem, 6),
+                'unit_cost'           => (float) $in->unit_cost,
+                'sale_price'          => $in->sale_price !== null ? (float) $in->sale_price : 0.0,
+                'min_price'           => $in->min_price !== null ? (float) $in->min_price : 0.0,
+                'max_price'           => $in->max_price !== null ? (float) $in->max_price : 0.0,
+                'type_id'             => $in->type_id !== null ? (int) $in->type_id : null,
+                'supplier_account_id' => $in->supplier_account_id !== null ? (int) $in->supplier_account_id : null,
+                'supplier_name'       => $in->supplier_name ?? '',
+                'code'                => $in->code ?? '',
+                'source_batch_id'     => $in->lot_source_detail_id !== null ? (int) $in->lot_source_detail_id : null,
+            ];
+
             $gk       = $groupKeyOf($in);
             $costKey  = number_format((float) $in->unit_cost, 4, '.', '');
             $saleKey  = number_format((float) ($in->sale_price ?? 0), 4, '.', '');
-            $bucketKey = "{$gk}|{$costKey}|{$saleKey}";
+            $typeKey  = $in->type_id !== null ? (int) $in->type_id : 'null';
+            $origin   = $this->balanceOrigin($in);
+            $bucketKey = "{$gk}|{$typeKey}|{$costKey}|{$saleKey}|{$origin}";
 
             if (!isset($activeBuckets[$bucketKey])) {
                 $activeBuckets[$bucketKey] = [
@@ -821,7 +722,98 @@ class InventoryMovementController extends Controller
             return response()->json(['success' => true, 'data' => []]);
         }
 
-        $buckets      = array_values($activeBuckets);
+        // ✅ عرض مجمّع (group=1): صف واحد لكل (صنف/مخزن/وحدة).
+        // الدمج في العرض فقط — صفوف الدفعات تبقى كما هي في قاعدة البيانات
+        // وتُعاد تفاصيلها داخل الحقل batches.
+        $groupedRequested = $request->boolean('group');
+        $mergedBuckets    = [];
+
+        if ($groupedRequested) {
+            foreach ($activeBuckets as $b) {
+                $key = $b['item_id'] . ':' . $b['warehouse_id']
+                    . ':' . ($b['unit_id'] !== null ? $b['unit_id'] : 'null');
+
+                if (!isset($mergedBuckets[$key])) {
+                    $mergedBuckets[$key] = [
+                        'group_key'            => $key,
+                        'batch_ids'            => [],
+                        'item_id'              => $b['item_id'],
+                        'type_id'              => $b['type_id'],
+                        'warehouse_id'         => $b['warehouse_id'],
+                        'unit_id'              => $b['unit_id'],
+                        'supplier_account_id'  => $b['supplier_account_id'],
+                        'supplier_name'        => $b['supplier_name'],
+                        'code'                 => $b['code'],
+                        'quantity'             => 0.0,
+                        'unit_cost'            => 0.0,
+                        'cost_total'           => 0.0,
+                        'sale_price'           => 0.0,
+                        'min_price'            => 0.0,
+                        'max_price'            => 0.0,
+                        'sort_documents'       => [],
+                        'sort_document_number' => null,
+                        '_order'               => 0,
+                        '_lead_qty'            => 0.0,
+                        '_type_keys'           => [],
+                        '_supplier_keys'       => [],
+                        'supplier_count'       => 1,
+                    ];
+                }
+
+                $g = &$mergedBuckets[$key];
+
+                $g['quantity']   += $b['quantity'];
+                $g['cost_total'] += $b['quantity'] * $b['unit_cost'];
+                $g['batch_ids']   = array_merge($g['batch_ids'], $b['batch_ids']);
+                $g['_order']      = max($g['_order'], $b['_order']);
+
+                // قيم العرض تتبع الدفعة الأكبر كمية (وعند التساوي الأعلى سعراً).
+                $isLead = $b['quantity'] > $g['_lead_qty'] + 0.000001
+                    || (abs($b['quantity'] - $g['_lead_qty']) <= 0.000001 && $b['sale_price'] > $g['sale_price']);
+
+                if ($isLead) {
+                    $g['_lead_qty']  = $b['quantity'];
+                    $g['sale_price'] = $b['sale_price'];
+                    $g['min_price']  = $b['min_price'];
+                    $g['max_price']  = $b['max_price'];
+                    if (!empty($b['code'])) $g['code'] = $b['code'];
+                }
+
+                $g['_type_keys'][]     = $b['type_id'] !== null ? (string) $b['type_id'] : 'null';
+                $g['_supplier_keys'][] = $b['supplier_account_id'] !== null ? (string) $b['supplier_account_id'] : 'null';
+
+                if ($b['sort_document_number'] !== null) {
+                    $g['sort_documents'][] = $b['sort_document_number'];
+                }
+
+                unset($g);
+            }
+
+            foreach ($mergedBuckets as &$g) {
+                $g['unit_cost'] = $g['quantity'] > 0 ? $g['cost_total'] / $g['quantity'] : 0.0;
+                unset($g['cost_total'], $g['_lead_qty']);
+
+                if (count(array_unique($g['_type_keys'])) > 1) {
+                    $g['type_id'] = null;
+                }
+                unset($g['_type_keys']);
+
+                $g['supplier_count'] = count(array_unique($g['_supplier_keys']));
+                if ($g['supplier_count'] > 1) {
+                    $g['supplier_account_id'] = null;
+                    $g['supplier_name']       = '';
+                }
+                unset($g['_supplier_keys']);
+
+                $g['sort_documents'] = array_values(array_unique($g['sort_documents']));
+                $g['sort_document_number'] = count($g['sort_documents']) === 1
+                    ? $g['sort_documents'][0]
+                    : null;
+            }
+            unset($g);
+        }
+
+        $buckets      = $groupedRequested ? array_values($mergedBuckets) : array_values($activeBuckets);
         $itemIds      = collect($buckets)->pluck('item_id')->unique()->filter()->values()->toArray();
         $typeIds      = collect($buckets)->pluck('type_id')->unique()->filter()->values()->toArray();
         $warehouseIds = collect($buckets)->pluck('warehouse_id')->unique()->filter()->values()->toArray();
@@ -836,7 +828,7 @@ class InventoryMovementController extends Controller
         foreach ($buckets as $b) {
             $sortDoc = $b['sort_document_number'];
 
-            $rows[] = [
+            $row = [
                 'batch_id'            => count($b['batch_ids']) === 1 ? $b['batch_ids'][0] : null,
                 'item_id'             => $b['item_id'],
                 'item_name'           => $items[$b['item_id']] ?? '',
@@ -858,6 +850,24 @@ class InventoryMovementController extends Controller
                 'document_number'     => $sortDoc,
                 '_order'              => $b['_order'],
             ];
+
+            if ($groupedRequested) {
+                $row['supplier_count'] = $b['supplier_count'];
+                $row['batch_ids']      = array_values($b['batch_ids']);
+                $row['sort_documents'] = $b['sort_documents'];
+                $row['batches'] = array_values(array_filter(array_map(
+                    function ($detailId) use ($batchDetails, $types, $units, $b) {
+                        if (!isset($batchDetails[$detailId])) return null;
+                        $d = $batchDetails[$detailId];
+                        $d['type_name'] = $d['type_id'] !== null ? ($types[$d['type_id']] ?? '') : '';
+                        $d['unit_name'] = $b['unit_id'] !== null ? ($units[$b['unit_id']] ?? '') : '';
+                        return $d;
+                    },
+                    $b['batch_ids']
+                )));
+            }
+
+            $rows[] = $row;
         }
 
         usort($rows, fn($a, $b) => $b['_order'] <=> $a['_order']);
@@ -931,19 +941,9 @@ class InventoryMovementController extends Controller
             return response()->json(['success' => true, 'data' => []]);
         }
 
-        $distributed = DB::table('distribution_details')
-            ->whereIn('movement_detail_id', $allBatchIds)
-            ->select('movement_detail_id', DB::raw('SUM(CASE WHEN quantity_base > 0 THEN quantity_base ELSE quantity END) as total'))
-            ->groupBy('movement_detail_id')
-            ->pluck('total', 'movement_detail_id');
-
-        $sortedOut = DB::table('inventory_movement_details as imd')
-            ->join('inventory_movements as im', 'im.movement_id', '=', 'imd.movement_id')
-            ->whereIn('imd.lot_source_detail_id', $allBatchIds)
-            ->where('im.movement_type', InventoryMovement::TYPE_SORTING_OUT)
-            ->select('imd.lot_source_detail_id', DB::raw('SUM(imd.quantity) as total'))
-            ->groupBy('imd.lot_source_detail_id')
-            ->pluck('total', 'lot_source_detail_id');
+        // ✅ نفس معادلة العرض الكلي: المرتبط + الخصم الظلّي للصادر غير المرتبط
+        // (بيع/مرتجع شراء/توزيع/فرز) — فلا يختلف الرصيد بين العرضين.
+        $remainingById = $this->batchBalanceRemaining();
 
         $itemIds      = $batches->pluck('item_id')->unique()->filter()->values()->toArray();
         $typeIds      = $batches->pluck('type_id')->unique()->filter()->values()->toArray();
@@ -955,10 +955,8 @@ class InventoryMovementController extends Controller
         $warehouses = \App\Models\Inventory\Stock::whereIn('StockID', $warehouseIds)->pluck('StockName', 'StockID')->toArray();
         $units      = \App\Models\Inventory\Unit::whereIn('UnitID', $unitIds)->pluck('UnitName', 'UnitID')->toArray();
 
-        $rows = $batches->map(function ($b) use ($distributed, $sortedOut, $items, $types, $warehouses, $units) {
-            $dist   = (float) ($distributed[$b->batch_id] ?? 0);
-            $sorted = (float) ($sortedOut[$b->batch_id] ?? 0);
-            $avail  = (float) $b->batch_quantity - $dist - $sorted;
+        $rows = $batches->map(function ($b) use ($remainingById, $items, $types, $warehouses, $units) {
+            $avail = (float) ($remainingById[(int) $b->batch_id] ?? 0.0);
 
             if ($avail <= 0.000001) return null;
 
@@ -990,12 +988,155 @@ class InventoryMovementController extends Controller
     }
 
     // =====================================================
+    // حساب المتبقي الموحّد لكل دفعة (عرض عام + مفلتر)
+    // =====================================================
+
+    /**
+     * الرصيد المتبقي لكل صف دخول، بمعادلة واحدة:
+     *   1) خصم الصادر المرتبط بالدفعة (lot_source_detail_id) — كل الأنواع
+     *      عدا "بيع توزيع" التوثيقية (لا خصم مزدوج).
+     *   2) خصم ظلّي في الذاكرة للصادر غير المرتبط بأي دفعة، FIFO على دفعات
+     *      نفس المجموعة (صنف/مخزن/وحدة/مورد) — لا يُنشئ روابط ولا يكتب شيئاً.
+     *   3) ما يزيد عن كمية الدفعة يُرحّل لمجموعة الصادر نفسها (لا كمية سالبة).
+     *
+     * @return array<int, float> معرّف صف الدخول => الكمية المتبقية
+     */
+    private function batchBalanceRemaining(): array
+    {
+        $inDetails = DB::table('inventory_movement_details as imd')
+            ->join('inventory_movements as im', 'im.movement_id', '=', 'imd.movement_id')
+            ->join('items as it', 'it.itemID', '=', 'imd.item_id')
+            ->where('it.is_active', 1)
+            ->where('im.direction', 'in')
+            ->orderBy('imd.movement_detail_id')
+            ->select([
+                'imd.movement_detail_id', 'imd.item_id', 'imd.warehouse_id',
+                'imd.unit_id', 'imd.supplier_account_id', 'imd.quantity',
+            ])
+            ->get();
+
+        if ($inDetails->isEmpty()) {
+            return [];
+        }
+
+        $remainingByGroup = [];
+        $remaining        = [];
+
+        foreach ($inDetails as $in) {
+            $id  = (int) $in->movement_detail_id;
+            $gk  = $this->balanceGroupKey(
+                (int) $in->item_id,
+                (int) $in->warehouse_id,
+                $in->unit_id,
+                $in->supplier_account_id
+            );
+
+            $remaining[$id]           = (float) $in->quantity;
+            $remainingByGroup[$gk][]  = $id;
+        }
+
+        $outDetails = DB::table('inventory_movement_details as imd')
+            ->join('inventory_movements as im', 'im.movement_id', '=', 'imd.movement_id')
+            ->where('im.direction', 'out')
+            ->where('im.movement_type', '!=', InventoryMovement::TYPE_SALE_DISTRIBUTION)
+            ->select([
+                'imd.item_id', 'imd.warehouse_id', 'imd.unit_id',
+                'imd.supplier_account_id', 'imd.lot_source_detail_id', 'imd.quantity',
+            ])
+            ->get();
+
+        // الصادر غير المرتبط يُجمَّع لكل مجموعة ثم يُخصم FIFO في الذاكرة
+        $unlinkedByGroup = [];
+
+        foreach ($outDetails as $out) {
+            $qty   = (float) $out->quantity;
+            $lotId = $out->lot_source_detail_id !== null ? (int) $out->lot_source_detail_id : null;
+
+            if ($lotId !== null && isset($remaining[$lotId])) {
+                $take = min($qty, $remaining[$lotId]);
+                $remaining[$lotId] -= $take;
+                $qty -= $take;
+            }
+
+            if ($qty <= 0.000001) {
+                continue;
+            }
+
+            $gk = $this->balanceGroupKey(
+                (int) $out->item_id,
+                (int) $out->warehouse_id,
+                $out->unit_id,
+                $out->supplier_account_id
+            );
+
+            $unlinkedByGroup[$gk] = ($unlinkedByGroup[$gk] ?? 0.0) + $qty;
+        }
+
+        foreach ($unlinkedByGroup as $gk => $unlinkedQty) {
+            if ($unlinkedQty <= 0.000001 || empty($remainingByGroup[$gk])) {
+                continue;
+            }
+
+            $left = $unlinkedQty;
+
+            foreach ($remainingByGroup[$gk] as $id) {
+                if ($left <= 0.000001) {
+                    break;
+                }
+
+                $available = $remaining[$id] ?? 0.0;
+
+                if ($available <= 0.000001) {
+                    continue;
+                }
+
+                $take = min($available, $left);
+                $remaining[$id] = $available - $take;
+                $left -= $take;
+            }
+        }
+
+        return $remaining;
+    }
+
+    /**
+     * مفتاح مجموعة الرصيد — مطابق لتعريف محرك المخزون
+     * (item/warehouse/unit/supplier بلا نوع).
+     */
+    private function balanceGroupKey(int $itemId, int $warehouseId, $unitId, $supplierAccountId): string
+    {
+        return $itemId . ':' . $warehouseId
+            . ':' . ($unitId !== null ? (int) $unitId : 'null')
+            . ':' . ($supplierAccountId !== null ? (int) $supplierAccountId : 'null');
+    }
+
+    /**
+     * مصدر الدفعة لعرض الأرصدة — يمنع دمج دفعة شراء مع دفعة مرتجع بيع.
+     */
+    private function balanceOrigin($inDetail): string
+    {
+        $source = $inDetail->source_type ?? null;
+
+        return match ($source) {
+            InventoryMovement::SOURCE_PURCHASE_INVOICE => 'purchase',
+            InventoryMovement::SOURCE_SALES_RETURN     => 'sales_return',
+            InventoryMovement::SOURCE_PURCHASE_RETURN  => 'purchase_return',
+            InventoryMovement::SOURCE_SORTING          => 'sorting',
+            InventoryMovement::SOURCE_DISTRIBUTION     => 'distribution',
+            null                                       => 'manual:' . ($inDetail->movement_type ?? 'supply'),
+            default                                    => (string) $source,
+        };
+    }
+
+    // =====================================================
     // دوال مساعدة
     // =====================================================
     private function validateMovement(Request $request)
     {
         $validator = Validator::make($request->all(), [
-            'movement_type'   => ['required', 'string', 'in:supply,issue,purchase,sale,purchase_return,sale_return,sorting_out,sorting_in'],
+            // الحركات اليدوية المعتمدة فقط: توريد وصرف مخزني.
+            // البيع/الشراء/المرتجعات تُنشأ من مستنداتها، والفرز من شاشته.
+            'movement_type'   => ['required', 'string', 'in:supply,issue'],
             'movement_date'   => ['required', 'date'],
             'warehouse_id'    => ['required', 'exists:stocks,StockID'],
             'document_number' => ['nullable', 'string', 'max:100'],

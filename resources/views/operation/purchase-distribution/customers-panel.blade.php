@@ -1,3 +1,15 @@
+<style>
+    #customerPickerTrigger {
+        cursor: pointer;
+        transition: background-color 0.15s ease, border-color 0.15s ease;
+    }
+
+    #customerPickerTrigger:hover {
+        background-color: #e9ecef !important;
+        border-color: #ced4da !important;
+    }
+</style>
+
 <div class="card border-0 shadow-sm">
     <div class="card-header bg-white border-0 py-2 d-flex justify-content-between align-items-center">
         <div class="d-flex align-items-center gap-2">
@@ -7,12 +19,16 @@
             <h6 class="mb-0 fw-semibold">العملاء المشاركون</h6>
         </div>
         <button type="button" class="btn btn-sm btn-success" id="btnAddCustomer">
-            <i class="bi bi-plus-lg"></i> إضافة عميل
+            <i class="bi bi-plus-lg me-1"></i> إضافة عميل
         </button>
     </div>
+
     <div class="card-body">
         <div class="border rounded-3 p-2 bg-light mb-2 d-flex align-items-center gap-2"
-             id="customerPickerTrigger" style="cursor:pointer;">
+             id="customerPickerTrigger"
+             role="button"
+             tabindex="0"
+             aria-label="اختيار عميل">
             <i class="bi bi-search text-muted"></i>
             <span class="text-muted small">اضغط لاختيار عميل...</span>
         </div>

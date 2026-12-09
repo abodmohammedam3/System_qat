@@ -8,7 +8,10 @@ use App\Models\Accounting\CharAccount;
 use App\Models\Accounting\Coin;
 use App\Models\Accounting\ReceiptVoucher;
 use App\Models\Customer;
+use Illuminate\Contracts\Cache\Lock;
 use Illuminate\Database\Eloquent\Collection;
+use Illuminate\Database\QueryException;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -21,8 +24,8 @@ class ReceiptVoucherService
     private const POST_LOCK_TTL   = 15;
 
     private const CACHE_TTL = 3600;
-
     private const DESCENDANT_MAX_LEVELS = 10;
+    private const LOCAL_AMOUNT_PRECISION = 2;
 
     // =========================================================
     // NUMBER
@@ -35,30 +38,14 @@ class ReceiptVoucherService
 
     private static function generateVoucherNumber(): string
     {
-        $today  = now()->format('Ymd');
-        $prefix = 'RC-' . $today . '-';
+        $maxNumber = (int) ReceiptVoucher::query()
+            ->selectRaw('MAX(CAST(voucherNumber AS UNSIGNED)) as max_num')
+            ->value('max_num');
 
-        $lastVoucherNumber = ReceiptVoucher::query()
-            ->where('voucherNumber', 'like', $prefix . '%')
-            ->orderByDesc('receiptID')
-            ->value('voucherNumber');
-
-        $nextNumber = 1;
-
-        if ($lastVoucherNumber) {
-            $suffix = substr($lastVoucherNumber, strlen($prefix));
-            if (ctype_digit($suffix)) {
-                $nextNumber = ((int) $suffix) + 1;
-            }
-        }
+        $nextNumber = $maxNumber > 0 ? $maxNumber + 1 : 1;
 
         do {
-            $voucherNumber = $prefix . str_pad(
-                (string) $nextNumber,
-                4,
-                '0',
-                STR_PAD_LEFT
-            );
+            $voucherNumber = (string) $nextNumber;
 
             $exists = ReceiptVoucher::query()
                 ->where('voucherNumber', $voucherNumber)
@@ -73,7 +60,7 @@ class ReceiptVoucherService
     }
 
     // =========================================================
-    // LIST
+    // LIST & FIND
     // =========================================================
 
     public static function getList(string $search = ''): Collection
@@ -91,30 +78,27 @@ class ReceiptVoucherService
                 'creditAccount:accountID,accCode,accName',
                 'debitAccount:accountID,accCode,accName',
                 'currency:coinsID,coinsCode,coinsName',
+                'poster:id,name',
             ])
             ->orderByDesc('receiptID');
 
         if ($search !== '') {
             $query->where(function ($q) use ($search) {
                 $q->where('voucherNumber', 'like', "{$search}%")
-                  ->orWhere('notes', 'like', "%{$search}%")
-                  ->orWhereHas('creditAccount', function ($a) use ($search) {
-                      $a->where('accName', 'like', "%{$search}%")
-                        ->orWhere('accCode', 'like', "%{$search}%");
-                  })
-                  ->orWhereHas('debitAccount', function ($a) use ($search) {
-                      $a->where('accName', 'like', "%{$search}%")
-                        ->orWhere('accCode', 'like', "%{$search}%");
-                  });
+                    ->orWhere('notes', 'like', "%{$search}%")
+                    ->orWhereHas('creditAccount', function ($a) use ($search) {
+                        $a->where('accName', 'like', "%{$search}%")
+                            ->orWhere('accCode', 'like', "%{$search}%");
+                    })
+                    ->orWhereHas('debitAccount', function ($a) use ($search) {
+                        $a->where('accName', 'like', "%{$search}%")
+                            ->orWhere('accCode', 'like', "%{$search}%");
+                    });
             });
         }
 
         return $query->limit(100)->get();
     }
-
-    // =========================================================
-    // FIND
-    // =========================================================
 
     public static function findForShow(int $id): ?ReceiptVoucher
     {
@@ -132,6 +116,9 @@ class ReceiptVoucherService
                 'debitAccount:accountID,accCode,accName',
                 'currency:coinsID,coinsCode,coinsName',
                 'entry:entryID,entryNo',
+                'creator:id,name',
+                'updater:id,name',
+                'poster:id,name',
             ])
             ->find($id);
     }
@@ -180,76 +167,63 @@ class ReceiptVoucherService
 
     public static function create(array $data): ReceiptVoucher
     {
-        $lock = Cache::lock('receipt_voucher_create', self::CREATE_LOCK_TTL);
-
-        if (! $lock->get()) {
-            throw new \RuntimeException(
-                'لا يمكن إنشاء السند حالياً. حاول بعد قليل.'
-            );
-        }
+        $lock = self::acquireLock(
+            'receipt_voucher_create',
+            self::CREATE_LOCK_TTL,
+            'لا يمكن إنشاء السند حالياً. حاول بعد قليل.'
+        );
 
         try {
             return DB::transaction(function () use ($data) {
+                $userId = Auth::id();
+                $manualNumberProvided = ! empty($data['voucherNumber']);
 
-                if (empty($data['voucherNumber'])) {
-                    $data['voucherNumber'] = self::generateVoucherNumber();
-                }
+                $amount = (float) ($data['amount'] ?? 0);
+                $exchangeRate = (float) ($data['exchangeRate'] ?? 1);
 
-                $exists = ReceiptVoucher::query()
-                    ->where('voucherNumber', $data['voucherNumber'])
-                    ->exists();
-
-                if ($exists) {
-                    throw new \RuntimeException(
-                        'رقم السند مستخدم مسبقاً. حدّث الصفحة للحصول على رقم جديد.'
-                    );
-                }
-
-                $data['voucherDate']  = $data['voucherDate'] ?? now()->toDateString();
-                $data['amount']       = (float) ($data['amount'] ?? 0);
-                $data['exchangeRate'] = (float) ($data['exchangeRate'] ?? 1);
-                $data['localAmount']  = self::calculateLocalAmount(
-                    $data['amount'],
-                    $data['exchangeRate']
-                );
-
-                $userId = auth()->id();
-                $data['created_by'] = $userId;
-                $data['updated_by'] = $userId;
-                $data['is_posted']  = false;
-                $data['posted_at']  = null;
-                $data['posted_by']  = null;
-
-                $voucher = ReceiptVoucher::create($data);
-
-                $voucher->load('creditAccount:accountID,accName');
-
-                /* ★ الترحيل التلقائي بعد الإنشاء */
-                $entryID = self::createJournalEntry($voucher);
-
-                if (! $entryID) {
-                    throw new \RuntimeException(
-                        'فشل إنشاء القيد المحاسبي للسند. تحقق من صحة البيانات.'
-                    );
-                }
-
-                $voucher->update([
-                    'entryID'   => $entryID,
-                    'is_posted' => true,
-                    'posted_at' => now(),
-                    'posted_by' => $userId,
+                $payload = array_merge($data, [
+                    'voucherNumber' => $manualNumberProvided
+                        ? $data['voucherNumber']
+                        : self::generateVoucherNumber(),
+                    'voucherDate'   => $data['voucherDate'] ?? now()->toDateString(),
+                    'amount'        => $amount,
+                    'exchangeRate'  => $exchangeRate,
+                    'localAmount'   => self::calculateLocalAmount($amount, $exchangeRate),
+                    'created_by'    => $userId,
+                    'updated_by'    => $userId,
+                    'is_posted'     => false,
+                    'posted_at'     => null,
+                    'posted_by'     => null,
                 ]);
 
-                return $voucher->fresh([
-                    'creditAccount:accountID,accCode,accName',
-                    'debitAccount:accountID,accCode,accName',
-                    'currency:coinsID,coinsCode,coinsName',
-                ]);
+                if (! $manualNumberProvided) {
+                    $maxAttempts = 5;
+                    for ($attempt = 1; $attempt <= $maxAttempts; $attempt++) {
+                        try {
+                            $voucher = ReceiptVoucher::create($payload);
+                            break;
+                        } catch (QueryException $e) {
+                            if ($attempt === $maxAttempts) {
+                                throw $e;
+                            }
+                            $payload['voucherNumber'] = self::generateVoucherNumber();
+                        }
+                    }
+                } else {
+                    if (ReceiptVoucher::query()->where('voucherNumber', $payload['voucherNumber'])->exists()) {
+                        throw new \RuntimeException(
+                            'رقم السند مستخدم مسبقاً. حدّث الصفحة للحصول على رقم جديد.'
+                        );
+                    }
+                    $voucher = ReceiptVoucher::create($payload);
+                }
+
+                self::postVoucherInternal($voucher, $userId);
+
+                return self::freshVoucher($voucher);
             });
-
         } catch (\RuntimeException $e) {
             throw $e;
-
         } catch (\Throwable $e) {
             Log::error('Receipt voucher creation failed.', [
                 'error' => $e->getMessage(),
@@ -258,9 +232,8 @@ class ReceiptVoucherService
             ]);
 
             throw new \RuntimeException('فشل حفظ السند. يرجى المحاولة مرة أخرى.');
-
         } finally {
-            $lock->release();
+            self::releaseLock($lock);
         }
     }
 
@@ -270,27 +243,17 @@ class ReceiptVoucherService
 
     public static function update(int $id, array $data): ReceiptVoucher
     {
-        if ($id <= 0) {
-            throw new \RuntimeException('معرّف السند غير صالح.');
-        }
+        self::validateId($id);
 
-        $lock = Cache::lock('receipt_voucher_update_' . $id, self::UPDATE_LOCK_TTL);
-
-        if (! $lock->get()) {
-            throw new \RuntimeException('لا يمكن تعديل السند حالياً.');
-        }
+        $lock = self::acquireLock(
+            'receipt_voucher_update_' . $id,
+            self::UPDATE_LOCK_TTL,
+            'لا يمكن تعديل السند حالياً.'
+        );
 
         try {
             return DB::transaction(function () use ($id, $data) {
-
-                $voucher = ReceiptVoucher::query()
-                    ->where('receiptID', $id)
-                    ->lockForUpdate()
-                    ->first();
-
-                if (! $voucher) {
-                    throw new \RuntimeException('السند غير موجود.');
-                }
+                $voucher = self::findLockedVoucher($id);
 
                 if ($voucher->is_posted) {
                     throw new \RuntimeException(
@@ -300,29 +263,20 @@ class ReceiptVoucherService
 
                 unset($data['voucherNumber']);
 
-                $data['amount'] = (float) ($data['amount'] ?? $voucher->amount);
-                $data['exchangeRate'] = (float) (
-                    $data['exchangeRate'] ?? $voucher->exchangeRate ?? 1
-                );
-                $data['localAmount'] = self::calculateLocalAmount(
-                    $data['amount'],
-                    $data['exchangeRate']
-                );
-                $data['updated_by'] = auth()->id();
+                $amount = (float) ($data['amount'] ?? $voucher->amount);
+                $exchangeRate = (float) ($data['exchangeRate'] ?? $voucher->exchangeRate ?? 1);
+
+                $data['amount'] = $amount;
+                $data['exchangeRate'] = $exchangeRate;
+                $data['localAmount'] = self::calculateLocalAmount($amount, $exchangeRate);
+                $data['updated_by'] = Auth::id();
 
                 $voucher->update($data);
 
-                /* ★ يبقى مسودة — لا نلمس is_posted ولا نُنشئ قيداً */
-                return $voucher->fresh([
-                    'creditAccount:accountID,accCode,accName',
-                    'debitAccount:accountID,accCode,accName',
-                    'currency:coinsID,coinsCode,coinsName',
-                ]);
+                return self::freshVoucher($voucher);
             });
-
         } catch (\RuntimeException $e) {
             throw $e;
-
         } catch (\Throwable $e) {
             Log::error('Receipt voucher update failed.', [
                 'receiptID' => $id,
@@ -332,71 +286,39 @@ class ReceiptVoucherService
             ]);
 
             throw new \RuntimeException('فشل تعديل السند. يرجى المحاولة مرة أخرى.');
-
         } finally {
-            $lock->release();
+            self::releaseLock($lock);
         }
     }
 
     // =========================================================
-    // POST — ترحيل يدوي (بعد تعديل سند مسودة)
+    // POST — ترحيل يدوي
     // =========================================================
 
     public static function post(int $id): ReceiptVoucher
     {
-        if ($id <= 0) {
-            throw new \RuntimeException('معرّف السند غير صالح.');
-        }
+        self::validateId($id);
 
-        $lock = Cache::lock('receipt_voucher_post_' . $id, self::POST_LOCK_TTL);
-
-        if (! $lock->get()) {
-            throw new \RuntimeException('لا يمكن ترحيل السند حالياً.');
-        }
+        $lock = self::acquireLock(
+            'receipt_voucher_post_' . $id,
+            self::POST_LOCK_TTL,
+            'لا يمكن ترحيل السند حالياً.'
+        );
 
         try {
             return DB::transaction(function () use ($id) {
-
-                $voucher = ReceiptVoucher::query()
-                    ->where('receiptID', $id)
-                    ->lockForUpdate()
-                    ->first();
-
-                if (! $voucher) {
-                    throw new \RuntimeException('السند غير موجود.');
-                }
+                $voucher = self::findLockedVoucher($id);
 
                 if ($voucher->is_posted) {
                     throw new \RuntimeException('السند مُرحّل بالفعل.');
                 }
 
-                $voucher->load('creditAccount:accountID,accName');
+                self::postVoucherInternal($voucher, Auth::id());
 
-                $entryID = self::createJournalEntry($voucher);
-
-                if (! $entryID) {
-                    throw new \RuntimeException(
-                        'فشل إنشاء القيد المحاسبي. تحقق من صحة البيانات.'
-                    );
-                }
-
-                $voucher->update([
-                    'entryID'   => $entryID,
-                    'is_posted' => true,
-                    'posted_at' => now(),
-                    'posted_by' => auth()->id(),
-                ]);
-
-                return $voucher->fresh([
-                    'creditAccount:accountID,accCode,accName',
-                    'debitAccount:accountID,accCode,accName',
-                    'currency:coinsID,coinsCode,coinsName',
-                ]);
+                return self::freshVoucher($voucher);
             });
-
         } catch (\RuntimeException $e) {
             throw $e;
-
         } catch (\Throwable $e) {
             Log::error('Receipt voucher post failed.', [
                 'receiptID' => $id,
@@ -406,126 +328,86 @@ class ReceiptVoucherService
             ]);
 
             throw new \RuntimeException('فشل ترحيل السند. يرجى المحاولة مرة أخرى.');
-
         } finally {
-            $lock->release();
+            self::releaseLock($lock);
         }
     }
 
     // =========================================================
-    // UNPOST — إلغاء الترحيل (يحذف القيد، يسمح بالتعديل)
+    // UNPOST — إلغاء الترحيل
     // =========================================================
 
-   public static function unpost(int $id): ReceiptVoucher
-{
-    if ($id <= 0) {
-        throw new \RuntimeException('معرّف السند غير صالح.');
-    }
+    public static function unpost(int $id): ReceiptVoucher
+    {
+        self::validateId($id);
 
-    $lock = Cache::lock('receipt_voucher_unpost_' . $id, self::POST_LOCK_TTL);
+        $lock = self::acquireLock(
+            'receipt_voucher_unpost_' . $id,
+            self::POST_LOCK_TTL,
+            'لا يمكن إلغاء الترحيل حالياً.'
+        );
 
-    if (! $lock->get()) {
-        throw new \RuntimeException('لا يمكن إلغاء الترحيل حالياً.');
-    }
+        try {
+            return DB::transaction(function () use ($id) {
+                $voucher = self::findLockedVoucher($id);
 
-    try {
-        return DB::transaction(function () use ($id) {
+                if (! $voucher->is_posted) {
+                    throw new \RuntimeException('السند غير مُرحّل.');
+                }
 
-            $voucher = ReceiptVoucher::query()
-                ->where('receiptID', $id)
-                ->lockForUpdate()
-                ->first();
+                $entryID = $voucher->entryID;
 
-            if (! $voucher) {
-                throw new \RuntimeException('السند غير موجود.');
-            }
+                $voucher->update([
+                    'entryID'    => null,
+                    'is_posted'  => false,
+                    'posted_at'  => null,
+                    'posted_by'  => null,
+                    'updated_by' => Auth::id(),
+                ]);
 
-            if (! $voucher->is_posted) {
-                throw new \RuntimeException('السند غير مُرحّل.');
-            }
+                $deleted = ! empty($entryID)
+                    ? JournalEntryService::delete((int) $entryID)
+                    : JournalEntryService::deleteByDocNumber('RC-' . $voucher->receiptID);
 
-            /* 1) احفظ entryID مؤقتاً */
-            $entryID = $voucher->entryID;
+                if (! $deleted) {
+                    throw new \RuntimeException('فشل حذف القيد المحاسبي.');
+                }
 
-            /*
-             * 2) صفّر entryID + is_posted على السند أولاً.
-             *
-             * السبب: receipt_vouchers.entryID مرتبط بـ journal_entries
-             * بـ restrictOnDelete. لذلك لا يمكن حذف القيد بينما السند
-             * لا يزال يشير إليه.
-             */
-            $voucher->update([
-                'entryID'    => null,
-                'is_posted'  => false,
-                'posted_at'  => null,
-                'posted_by'  => null,
-                'updated_by' => auth()->id(),
+                return self::freshVoucher($voucher);
+            });
+        } catch (\RuntimeException $e) {
+            throw $e;
+        } catch (\Throwable $e) {
+            Log::error('Receipt voucher unpost failed.', [
+                'receiptID' => $id,
+                'error'     => $e->getMessage(),
+                'file'      => $e->getFile(),
+                'line'      => $e->getLine(),
             ]);
 
-            /* 3) الآن يمكن حذف القيد بأمان */
-            if (! empty($entryID)) {
-                $deleted = JournalEntryService::delete((int) $entryID);
-            } else {
-                $deleted = JournalEntryService::deleteByDocNumber(
-                    'RC-' . $voucher->receiptID
-                );
-            }
-
-            if (! $deleted) {
-                throw new \RuntimeException('فشل حذف القيد المحاسبي.');
-            }
-
-            return $voucher->fresh([
-                'creditAccount:accountID,accCode,accName',
-                'debitAccount:accountID,accCode,accName',
-                'currency:coinsID,coinsCode,coinsName',
-            ]);
-        });
-
-    } catch (\RuntimeException $e) {
-        throw $e;
-
-    } catch (\Throwable $e) {
-        Log::error('Receipt voucher unpost failed.', [
-            'receiptID' => $id,
-            'error'     => $e->getMessage(),
-            'file'      => $e->getFile(),
-            'line'      => $e->getLine(),
-        ]);
-
-        throw new \RuntimeException('فشل إلغاء الترحيل. يرجى المحاولة مرة أخرى.');
-
-    } finally {
-        $lock->release();
+            throw new \RuntimeException('فشل إلغاء الترحيل. يرجى المحاولة مرة أخرى.');
+        } finally {
+            self::releaseLock($lock);
+        }
     }
-}
+
     // =========================================================
     // DELETE — يُسمح للمسودة فقط
     // =========================================================
 
     public static function delete(int $id): void
     {
-        if ($id <= 0) {
-            throw new \RuntimeException('معرّف السند غير صالح.');
-        }
+        self::validateId($id);
 
-        $lock = Cache::lock('receipt_voucher_delete_' . $id, self::DELETE_LOCK_TTL);
-
-        if (! $lock->get()) {
-            throw new \RuntimeException('لا يمكن حذف السند حالياً.');
-        }
+        $lock = self::acquireLock(
+            'receipt_voucher_delete_' . $id,
+            self::DELETE_LOCK_TTL,
+            'لا يمكن حذف السند حالياً.'
+        );
 
         try {
             DB::transaction(function () use ($id) {
-
-                $voucher = ReceiptVoucher::query()
-                    ->where('receiptID', $id)
-                    ->lockForUpdate()
-                    ->first();
-
-                if (! $voucher) {
-                    throw new \RuntimeException('السند غير موجود.');
-                }
+                $voucher = self::findLockedVoucher($id);
 
                 if ($voucher->is_posted) {
                     throw new \RuntimeException(
@@ -533,7 +415,6 @@ class ReceiptVoucherService
                     );
                 }
 
-                /* حذف القيد إن وُجد (احتياط) */
                 if (! empty($voucher->entryID)) {
                     $deleted = JournalEntryService::delete((int) $voucher->entryID);
                     if (! $deleted) {
@@ -543,10 +424,8 @@ class ReceiptVoucherService
 
                 $voucher->delete();
             });
-
         } catch (\RuntimeException $e) {
             throw $e;
-
         } catch (\Throwable $e) {
             Log::error('Receipt voucher deletion failed.', [
                 'receiptID' => $id,
@@ -556,14 +435,13 @@ class ReceiptVoucherService
             ]);
 
             throw new \RuntimeException('فشل حذف السند. يرجى المحاولة مرة أخرى.');
-
         } finally {
-            $lock->release();
+            self::releaseLock($lock);
         }
     }
 
     // =========================================================
-    // PICKER (بدون تغيير — نسخة مختصرة)
+    // PICKER
     // =========================================================
 
     public static function getPickerData(
@@ -596,6 +474,20 @@ class ReceiptVoucherService
             return ['error' => false, 'type' => $type, 'rows' => []];
         }
 
+        if (in_array($type, ['cash', 'bank'], true) && ! empty($coinsID)) {
+            $matchingAccountIds = self::filterAccountIdsByCurrency(
+                $type,
+                $ids,
+                (int) $coinsID
+            );
+
+            if (empty($matchingAccountIds)) {
+                return ['error' => false, 'type' => $type, 'rows' => []];
+            }
+
+            $ids = $matchingAccountIds;
+        }
+
         $query = CharAccount::query()
             ->whereIn('accountID', $ids)
             ->where('IsActive', 1);
@@ -603,7 +495,7 @@ class ReceiptVoucherService
         if ($search !== '') {
             $query->where(function ($q) use ($search) {
                 $q->where('accCode', 'like', "{$search}%")
-                  ->orWhere('accName', 'like', "%{$search}%");
+                    ->orWhere('accName', 'like', "%{$search}%");
             });
         }
 
@@ -615,21 +507,23 @@ class ReceiptVoucherService
         }
 
         $accountIDs = $accounts->pluck('accountID')->map(fn ($i) => (int) $i)->all();
-        $entities   = self::getPickerEntities($type, $accountIDs);
-        $balances   = AccountBalanceService::getBalances($accountIDs);
+        $entities = self::getPickerEntities($type, $accountIDs);
+        $balances = AccountBalanceService::getBalances($accountIDs);
 
         $rows = [];
 
         foreach ($accounts as $account) {
             $entity = $entities->get($account->accountID);
-            if (! $entity) continue;
+            if (! $entity) {
+                continue;
+            }
 
             $row = [
                 'id'            => $account->accountID,
                 'code'          => $account->accCode,
                 'name'          => $account->accName,
                 'extra'         => '—',
-                'balance'       => 0,
+                'balance'       => (float) ($balances[$account->accountID] ?? 0),
                 'currency_id'   => null,
                 'currency_code' => null,
                 'exchange_rate' => 1,
@@ -637,33 +531,54 @@ class ReceiptVoucherService
             ];
 
             if ($type === 'customer') {
-                $row['name']    = $entity->CustomersName2 ?? $account->accName;
-                $row['extra']   = ! empty($entity->CusPhone) ? $entity->CusPhone : '—';
-                $row['balance'] = (float) ($balances[$account->accountID] ?? 0);
-
+                $row['name'] = $entity->CustomersName2 ?? $account->accName;
+                $row['extra'] = ! empty($entity->CusPhone) ? $entity->CusPhone : '—';
             } elseif ($type === 'cash') {
-                if (! empty($coinsID) && (int) $entity->coinsID !== (int) $coinsID) continue;
-                $row['name']          = $entity->boxName ?? $account->accName;
-                $row['extra']         = $entity->coin->coinsCode ?? '—';
-                $row['currency_id']   = $entity->coinsID;
+                $row['name'] = $entity->boxName ?? $account->accName;
+                $row['extra'] = $entity->coin->coinsCode ?? '—';
+                $row['currency_id'] = $entity->coinsID;
                 $row['currency_code'] = $entity->coin->coinsCode ?? '';
                 $row['exchange_rate'] = (float) ($entity->coin->coinsExchangeRate ?? 1);
-                $row['balance']       = (float) ($balances[$account->accountID] ?? 0);
-
             } elseif ($type === 'bank') {
-                if (! empty($coinsID) && (int) $entity->coinsID !== (int) $coinsID) continue;
-                $row['name']          = $entity->bankName ?? $account->accName;
-                $row['extra']         = $entity->coin->coinsCode ?? '—';
-                $row['currency_id']   = $entity->coinsID;
+                $row['name'] = $entity->bankName ?? $account->accName;
+                $row['extra'] = $entity->coin->coinsCode ?? '—';
+                $row['currency_id'] = $entity->coinsID;
                 $row['currency_code'] = $entity->coin->coinsCode ?? '';
                 $row['exchange_rate'] = (float) ($entity->coin->coinsExchangeRate ?? 1);
-                $row['balance']       = (float) ($balances[$account->accountID] ?? 0);
             }
 
             $rows[] = $row;
         }
 
         return ['error' => false, 'type' => $type, 'rows' => $rows];
+    }
+
+    private static function filterAccountIdsByCurrency(
+        string $type,
+        array $accountIds,
+        int $coinsID
+    ): array {
+        if ($type === 'cash') {
+            return Box::query()
+                ->whereIn('accountID', $accountIds)
+                ->where('coinsID', $coinsID)
+                ->where('is_active', 1)
+                ->pluck('accountID')
+                ->map(fn ($id) => (int) $id)
+                ->all();
+        }
+
+        if ($type === 'bank') {
+            return Bank::query()
+                ->whereIn('accountID', $accountIds)
+                ->where('coinsID', $coinsID)
+                ->where('is_active', 1)
+                ->pluck('accountID')
+                ->map(fn ($id) => (int) $id)
+                ->all();
+        }
+
+        return $accountIds;
     }
 
     private static function getPickerEntities(string $type, array $accountIDs)
@@ -699,7 +614,9 @@ class ReceiptVoucherService
 
     private static function getDescendantIds(int $parentId): array
     {
-        if ($parentId <= 0) return [];
+        if ($parentId <= 0) {
+            return [];
+        }
 
         return Cache::remember(
             'receipt_picker_descendants_' . $parentId,
@@ -716,7 +633,9 @@ class ReceiptVoucherService
                         ->map(fn ($id) => (int) $id)
                         ->all();
 
-                    if (empty($children)) break;
+                    if (empty($children)) {
+                        break;
+                    }
 
                     $ids = array_merge($ids, $children);
                     $currentLevel = $children;
@@ -728,8 +647,85 @@ class ReceiptVoucherService
     }
 
     // =========================================================
-    // JOURNAL
+    // INTERNAL HELPERS & JOURNAL
     // =========================================================
+
+    private static function validateId(int $id): void
+    {
+        if ($id <= 0) {
+            throw new \RuntimeException('معرّف السند غير صالح.');
+        }
+    }
+
+    private static function acquireLock(string $key, int $ttl, string $busyMessage): Lock
+    {
+        $lock = Cache::lock($key, $ttl);
+
+        if (! $lock->get()) {
+            throw new \RuntimeException($busyMessage);
+        }
+
+        return $lock;
+    }
+
+    private static function releaseLock(?Lock $lock): void
+    {
+        if ($lock) {
+            try {
+                $lock->release();
+            } catch (\Throwable $e) {
+                Log::warning('Failed releasing receipt voucher cache lock.', [
+                    'error' => $e->getMessage(),
+                ]);
+            }
+        }
+    }
+
+    private static function findLockedVoucher(int $id): ReceiptVoucher
+    {
+        $voucher = ReceiptVoucher::query()
+            ->where('receiptID', $id)
+            ->lockForUpdate()
+            ->first();
+
+        if (! $voucher) {
+            throw new \RuntimeException('السند غير موجود.');
+        }
+
+        return $voucher;
+    }
+
+    private static function postVoucherInternal(ReceiptVoucher $voucher, ?int $userId): void
+    {
+        $voucher->loadMissing('creditAccount:accountID,accName');
+
+        $entryID = self::createJournalEntry($voucher);
+
+        if (! $entryID) {
+            throw new \RuntimeException(
+                'فشل إنشاء القيد المحاسبي. تحقق من صحة البيانات.'
+            );
+        }
+
+        $voucher->update([
+            'entryID'   => $entryID,
+            'is_posted' => true,
+            'posted_at' => now(),
+            'posted_by' => $userId,
+        ]);
+    }
+
+    private static function freshVoucher(ReceiptVoucher $voucher): ReceiptVoucher
+    {
+        return $voucher->fresh([
+            'creditAccount:accountID,accCode,accName',
+            'debitAccount:accountID,accCode,accName',
+            'currency:coinsID,coinsCode,coinsName',
+            'creator:id,name',
+            'updater:id,name',
+            'poster:id,name',
+        ]);
+    }
 
     private static function createJournalEntry(ReceiptVoucher $voucher): ?int
     {
@@ -776,14 +772,10 @@ class ReceiptVoucherService
             . ($voucher->creditAccount?->accName ?? '');
     }
 
-    // =========================================================
-    // AMOUNT
-    // =========================================================
-
     private static function calculateLocalAmount(
         float $amount,
         float $exchangeRate
     ): float {
-        return round($amount * $exchangeRate, 2);
+        return round($amount * $exchangeRate, self::LOCAL_AMOUNT_PRECISION);
     }
 }

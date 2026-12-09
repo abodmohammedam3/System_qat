@@ -1,9 +1,14 @@
 <?php
 
-namespace App\Http\Controllers\accounting;
+namespace App\Http\Controllers\Accounting;
 
 use App\Http\Controllers\Controller;
+use App\Models\Accounting\Coin;
 use App\Models\Accounting\JournalEntry;
+use App\Models\Accounting\JournalEntryLine;
+use Illuminate\Contracts\View\View;
+use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
@@ -15,87 +20,74 @@ class JournalEntryController extends Controller
     //  Endpoints
     // ══════════════════════════════════════════════════════════
 
-    public function index()
+    public function index(): View
     {
-        session()->save();
-
         return view('operation.accounting.journalEntries.index');
     }
 
     public function list(Request $request): JsonResponse
     {
-        session()->save();
-
         $page     = max(1, (int) $request->input('page', 1));
-        $search   = trim($request->input('search', ''));
-        $dateFrom = $request->input('date_from');
-        $dateTo   = $request->input('date_to');
-        $docType  = $request->input('doc_type');
+        $search   = trim((string) $request->input('search', ''));
+        $dateFrom = trim((string) $request->input('date_from', ''));
+        $dateTo   = trim((string) $request->input('date_to', ''));
+        $docType  = trim((string) $request->input('doc_type', ''));
 
-        $query = JournalEntry::query()->with('lines');
-
-        // ─── الفلاتر ───
-        if ($search !== '') {
-            $query->where(function ($q) use ($search) {
-                $q->where('entryNo', 'like', "%{$search}%")
-                  ->orWhere('description2', 'like', "%{$search}%")
-                  ->orWhere('docNumber', 'like', "%{$search}%")
-                  ->orWhere('docType', 'like', "%{$search}%");
-            });
-        }
-
-        if ($dateFrom) {
-            $query->where('entryDate', '>=', $dateFrom);
-        }
-
-        if ($dateTo) {
-            $query->where('entryDate', '<=', $dateTo);
-        }
-
-        if ($docType) {
-            $query->where('docType', $docType);
-        }
+        $filteredQuery = $this->buildFilteredQuery($search, $dateFrom, $dateTo, $docType);
 
         // ─── العدد والتقسيم ───
-        $total    = (clone $query)->count();
+        $total    = (clone $filteredQuery)->count();
         $lastPage = max(1, (int) ceil($total / self::PER_PAGE));
         $page     = min($page, $lastPage);
 
-        $entries = $query->orderByDesc('entryDate')
+        $entries = (clone $filteredQuery)
+            ->select([
+                'entryID',
+                'entryNo',
+                'entryDate',
+                'docType',
+                'docNumber',
+                'description2',
+                'totalAmount',
+            ])
+            ->with([
+                'lines:entryLineID,entryID,localDebit,localCredit',
+            ])
+            ->orderByDesc('entryDate')
             ->orderByDesc('entryID')
             ->skip(($page - 1) * self::PER_PAGE)
             ->take(self::PER_PAGE)
             ->get();
 
-        // ─── بناء الصفوف + الإجماليات ───
-        $rows = [];
-        $totalDebit  = 0;
-        $totalCredit = 0;
+        // ─── إجماليات جميع القيود المطابقة للفلاتر ───
+        $matchingIdsSubquery = (clone $filteredQuery)->select('entryID');
 
-        foreach ($entries as $entry) {
-            $debit  = (float) $entry->lines->sum('localDebit');
-            $credit = (float) $entry->lines->sum('localCredit');
+        $totalsRow = $total > 0
+            ? JournalEntryLine::query()
+                ->whereIn('entryID', $matchingIdsSubquery)
+                ->selectRaw('COALESCE(SUM(localDebit), 0) as total_debit, COALESCE(SUM(localCredit), 0) as total_credit')
+                ->first()
+            : null;
 
-            $totalDebit  += $debit;
-            $totalCredit += $credit;
-
-            $rows[] = [
-                'id'          => $entry->entryID,
-                'entryNo'     => $entry->entryNo,
-                'entryDate'   => $entry->entryDate?->format('Y-m-d'),
+        // ─── بناء الصفوف ───
+        $rows = $entries->map(function (JournalEntry $entry): array {
+            return [
+                'id'          => (int) $entry->entryID,
+                'entryNo'     => (int) $entry->entryNo,
+                'entryDate'   => $entry->entryDate?->format('Y-m-d') ?? '',
                 'docType'     => $entry->docType ?? '',
                 'docNumber'   => $entry->docNumber ?? '',
                 'description' => $entry->description2 ?? '',
-                'debit'       => $debit,
-                'credit'      => $credit,
+                'debit'       => (float) $entry->lines->sum('localDebit'),
+                'credit'      => (float) $entry->lines->sum('localCredit'),
             ];
-        }
+        })->values()->all();
 
         return $this->ok([
             'rows'       => $rows,
             'totals'     => [
-                'debit'  => $totalDebit,
-                'credit' => $totalCredit,
+                'debit'  => (float) ($totalsRow?->total_debit ?? 0),
+                'credit' => (float) ($totalsRow?->total_credit ?? 0),
             ],
             'pagination' => [
                 'current_page' => $page,
@@ -106,48 +98,110 @@ class JournalEntryController extends Controller
         ]);
     }
 
-   public function show(int $id): JsonResponse
-{
-    session()->save();
+    public function show(int $id): JsonResponse
+    {
+        if ($id <= 0) {
+            return $this->fail('معرّف القيد غير صالح.', 422);
+        }
 
-    $entry = JournalEntry::with([
-        'lines.account',
-    ])->findOrFail($id);
+        try {
+            $entry = JournalEntry::query()
+                ->with([
+                    'lines.account:accountID,accCode,accName',
+                ])
+                ->findOrFail($id);
+        } catch (ModelNotFoundException) {
+            return $this->fail('القيد غير موجود.', 404);
+        }
 
-    // ⭐ جلب العملات يدويًا بدون أي فلترة
-    $currencyIds = $entry->lines->pluck('coinsID')->filter()->unique()->all();
-    $currencies = \App\Models\Accounting\Coin::whereIn('coinsID', $currencyIds)
-        ->pluck('coinsCode', 'coinsID'); // المفتاح coinsID والقيمة coinsCode
+        $currencyIds = $entry->lines
+            ->pluck('coinsID')
+            ->filter(fn ($coinId) => ! empty($coinId))
+            ->map(fn ($coinId) => (int) $coinId)
+            ->unique()
+            ->values()
+            ->all();
 
-    return $this->ok([
-        'entry' => [
-            'id'          => $entry->entryID,
-            'entryNo'     => $entry->entryNo,
-            'entryDate'   => $entry->entryDate?->format('Y-m-d'),
-            'docType'     => $entry->docType ?? '',
-            'docNumber'   => $entry->docNumber ?? '',
-            'description' => $entry->description2 ?? '',
-            'totalAmount' => (float) $entry->totalAmount,
-            'lines'       => $entry->lines->map(fn($line) => [
-                'id'            => $line->entryLineID,
-                'accountID'     => $line->accountID,
-                'accountCode'   => $line->account->accCode ?? '',
-                'accountName'   => $line->account->accName ?? '',
-                'currencyCode'  => $currencies[$line->coinsID] ?? '—', // ⭐ جلب مباشر
-                'exchangRate'   => (float) $line->exchangRate,
-                'debit'         => (float) $line->debit,
-                'credit'        => (float) $line->credit,
-                'localDebit'    => (float) $line->localDebit,
-                'localCredit'   => (float) $line->localCredit,
-                'description'   => $line->description2 ?? '',
-            ])->all(),
-        ],
-    ]);
-}
+        $currencies = ! empty($currencyIds)
+            ? Coin::query()
+                ->whereIn('coinsID', $currencyIds)
+                ->pluck('coinsCode', 'coinsID')
+            : collect();
+
+        return $this->ok([
+            'entry' => [
+                'id'          => (int) $entry->entryID,
+                'entryNo'     => (int) $entry->entryNo,
+                'entryDate'   => $entry->entryDate?->format('Y-m-d') ?? '',
+                'docType'     => $entry->docType ?? '',
+                'docNumber'   => $entry->docNumber ?? '',
+                'description' => $entry->description2 ?? '',
+                'totalAmount' => (float) $entry->totalAmount,
+                'lines'       => $entry->lines->map(function ($line) use ($currencies): array {
+                    $coinId = (int) ($line->coinsID ?? 0);
+
+                    return [
+                        'id'           => (int) $line->entryLineID,
+                        'accountID'    => (int) $line->accountID,
+                        'accountCode'  => $line->account?->accCode ?? '',
+                        'accountName'  => $line->account?->accName ?? '',
+                        'currencyCode' => $coinId > 0 ? ($currencies[$coinId] ?? '—') : '—',
+                        'exchangRate'  => (float) $line->exchangRate,
+                        'debit'        => (float) $line->debit,
+                        'credit'       => (float) $line->credit,
+                        'localDebit'   => (float) $line->localDebit,
+                        'localCredit'  => (float) $line->localCredit,
+                        'description'  => $line->description2 ?? '',
+                    ];
+                })->values()->all(),
+            ],
+        ]);
+    }
 
     // ══════════════════════════════════════════════════════════
     //  Helpers
     // ══════════════════════════════════════════════════════════
+
+    private function buildFilteredQuery(
+        string $search,
+        string $dateFrom,
+        string $dateTo,
+        string $docType
+    ): Builder {
+        $query = JournalEntry::query();
+
+        if ($search !== '') {
+            $escapedSearch = addcslashes($search, '%_\\');
+            $pattern       = "%{$escapedSearch}%";
+
+            $query->where(function (Builder $q) use ($search, $pattern): void {
+                if (ctype_digit($search)) {
+                    $q->where('entryNo', (int) $search)
+                      ->orWhere('entryNo', 'like', $pattern);
+                } else {
+                    $q->where('entryNo', 'like', $pattern);
+                }
+
+                $q->orWhere('description2', 'like', $pattern)
+                  ->orWhere('docNumber', 'like', $pattern)
+                  ->orWhere('docType', 'like', $pattern);
+            });
+        }
+
+        if ($dateFrom !== '') {
+            $query->whereDate('entryDate', '>=', $dateFrom);
+        }
+
+        if ($dateTo !== '') {
+            $query->whereDate('entryDate', '<=', $dateTo);
+        }
+
+        if ($docType !== '') {
+            $query->where('docType', $docType);
+        }
+
+        return $query;
+    }
 
     private function ok(array $data = [], int $status = 200): JsonResponse
     {

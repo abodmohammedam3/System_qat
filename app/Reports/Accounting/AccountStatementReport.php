@@ -111,6 +111,29 @@ class AccountStatementReport implements Report
         ];
     }
 
+    /**
+     * ترتيب طبيعي للأكواد: يحافظ على ترتيب الأرقام (1101 قبل 11010)
+     * ويدعم الأكواد النصية (C901, C902...) دون فقدان قيمتها.
+     *
+     * @param  \Illuminate\Support\Collection<int, array>  $accounts
+     * @return \Illuminate\Support\Collection<int, array>
+     */
+    private function sortByCode($accounts)
+    {
+        return $accounts
+            ->sortBy(fn ($a) => (string) ($a['accCode'] ?? ''), SORT_NATURAL | SORT_FLAG_CASE)
+            ->values();
+    }
+
+    /**
+     * مقارنة كودي حساب نصيًّا (طبيعيًّا، غير حساس لحالة الأحرف).
+     * لا تُستخدم أي مقارنة رقمية هنا لأنها تُفقد الأكواد النصية قيمتها.
+     */
+    private function compareCodes(string $a, string $b): int
+    {
+        return strnatcasecmp($a, $b);
+    }
+
     public function run(array $filters): array
     {
         $startedAt = microtime(true);
@@ -146,11 +169,11 @@ class AccountStatementReport implements Report
         $parentLabel = null;
 
         if ($parentRaw === 'all') {
-            $scope = $eligible->sortBy('accCode')->values();
+            $scope = $this->sortByCode($eligible);
             $parentLabel = 'كل الحسابات التفصيلية';
         } else {
             $parentId = (int) $parentRaw;
-            $children = ChartAccountScope::childrenOf($parentId)->sortBy('accCode')->values();
+            $children = $this->sortByCode(ChartAccountScope::childrenOf($parentId));
 
             if ($children->isNotEmpty()) {
                 $scope = $children;
@@ -196,17 +219,26 @@ class AccountStatementReport implements Report
                 ];
             }
 
-            // المقارنة برقم الحساب لا بـ IDs
-            if ((int) $fromAcc['accCode'] > (int) $toAcc['accCode']) {
+            // المقارنة بكود الحساب النصي كما هو — لا بتحويله إلى int.
+            // بعض أكواد العملاء نصية مثل "C9xx"، وتحويلها إلى int يعطي 0
+            // فتصبح كل الأكواد متساوية ويختلط كشف الحساب بعملاء آخرين.
+            $fromCode = (string) ($fromAcc['accCode'] ?? '');
+            $toCode   = (string) ($toAcc['accCode'] ?? '');
+
+            if ($this->compareCodes($fromCode, $toCode) > 0) {
                 [$fromAcc, $toAcc] = [$toAcc, $fromAcc];
+                [$fromCode, $toCode] = [$toCode, $fromCode];
                 $swapped = true;
             }
 
-            $scope = $scope->filter(function ($a) use ($fromAcc, $toAcc) {
-                $code = (int) $a['accCode'];
+            $scope = $scope->filter(function ($a) use ($fromCode, $toCode) {
+                $code = (string) ($a['accCode'] ?? '');
 
-                return $code >= (int) $fromAcc['accCode'] && $code <= (int) $toAcc['accCode'];
-            })->sortBy('accCode')->values();
+                return $this->compareCodes($code, $fromCode) >= 0
+                    && $this->compareCodes($code, $toCode) <= 0;
+            });
+
+            $scope = $this->sortByCode($scope);
 
             if ($scope->isEmpty()) {
                 return [

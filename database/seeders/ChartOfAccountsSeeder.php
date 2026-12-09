@@ -7,6 +7,17 @@ use Illuminate\Database\Seeder;
 
 class ChartOfAccountsSeeder extends Seeder
 {
+    /**
+     * حسابات نظامية ورقية (لا أبناء لها) تُرحّل إليها المستندات فعلياً.
+     * التجميعية تبقى isPostable = 0.
+     */
+    private const POSTABLE_SYSTEM_KEYS = [
+        'sales_revenue',
+        'cost_of_goods_sold',
+        'sales_returns',
+        'allowed_discount',
+    ];
+
     public function run(): void
     {
         $accounts = [
@@ -579,7 +590,7 @@ class ChartOfAccountsSeeder extends Seeder
                     'accParent' => $parentId,
                     'accLevel' => $data['accLevel'],
                     'nature' => $data['nature'],
-                    'isPostable' => 0,
+                    'isPostable' => in_array($data['system_key'], self::POSTABLE_SYSTEM_KEYS, true) ? 1 : 0,
                     'IsActive' => 1,
                     'is_system' => 1,
                 ]

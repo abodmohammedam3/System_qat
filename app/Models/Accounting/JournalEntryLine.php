@@ -9,7 +9,7 @@ class JournalEntryLine extends Model
 {
     protected $table      = 'journal_entry_lines';
     protected $primaryKey = 'entryLineID';
-    public $timestamps = false;
+    public    $timestamps = false;
 
     protected $fillable = [
         'entryID',
@@ -24,12 +24,28 @@ class JournalEntryLine extends Model
     ];
 
     protected $casts = [
+        'entryID'     => 'integer',
+        'accountID'   => 'integer',
+        'coinsID'     => 'integer',
         'exchangRate' => 'decimal:6',
         'debit'       => 'decimal:2',
         'credit'      => 'decimal:2',
         'localDebit'  => 'decimal:2',
         'localCredit' => 'decimal:2',
     ];
+
+    // ══════════════════════════════════════════════════════════
+    //  العلاقات
+    // ══════════════════════════════════════════════════════════
+
+    public function entry(): BelongsTo
+    {
+        return $this->belongsTo(
+            JournalEntry::class,
+            'entryID',
+            'entryID'
+        );
+    }
 
     public function account(): BelongsTo
     {

@@ -25,10 +25,35 @@
         body {
             font-family: 'Segoe UI', 'Tahoma', 'Arial', sans-serif;
             direction: rtl;
-            background: #fff;
+            background: #f8f9fa;
             color: #212529;
             font-size: 13px;
             padding: 10px;
+        }
+
+        .no-print-toolbar {
+            max-width: 210mm;
+            margin: 0 auto 12px auto;
+            display: flex;
+            justify-content: flex-end;
+            gap: 8px;
+        }
+
+        .toolbar-btn {
+            border: 1px solid #ced4da;
+            background: #fff;
+            color: #212529;
+            padding: 6px 14px;
+            border-radius: 6px;
+            font-size: 12px;
+            font-weight: bold;
+            cursor: pointer;
+        }
+
+        .toolbar-btn.primary {
+            background: #198754;
+            border-color: #198754;
+            color: #fff;
         }
 
         .voucher-container {
@@ -99,6 +124,27 @@
             font-size: 12px;
             color: #6c757d;
             margin-top: 5px;
+        }
+
+        .status-badge {
+            display: inline-block;
+            margin-top: 6px;
+            padding: 2px 10px;
+            border-radius: 12px;
+            font-size: 11px;
+            font-weight: bold;
+        }
+
+        .status-badge.posted {
+            background: #d1e7dd;
+            color: #0f5132;
+            border: 1px solid #a3cfbb;
+        }
+
+        .status-badge.draft {
+            background: #fff3cd;
+            color: #664d03;
+            border: 1px solid #ffda6a;
         }
 
         /* ═══ بيانات السند ═══ */
@@ -301,8 +347,13 @@
         @media print {
 
             body {
+                background: #fff;
                 padding: 0;
                 font-size: 12px;
+            }
+
+            .no-print-toolbar {
+                display: none !important;
             }
 
             .voucher-container {
@@ -318,6 +369,31 @@
 </head>
 
 <body>
+
+    @php
+        $creditCode = trim((string) ($voucher->creditAccount->accCode ?? ''));
+        $creditName = trim((string) ($voucher->creditAccount->accName ?? ''));
+        $creditDisplay = trim(implode(' - ', array_filter([$creditCode, $creditName])), ' -');
+
+        $debitCode = trim((string) ($voucher->debitAccount->accCode ?? ''));
+        $debitName = trim((string) ($voucher->debitAccount->accName ?? ''));
+        $debitDisplay = trim(implode(' - ', array_filter([$debitCode, $debitName])), ' -');
+
+        $currencyCode = trim((string) ($voucher->currency->coinsCode ?? ''));
+        $currencyName = trim((string) ($voucher->currency->coinsName ?? ''));
+        $currencyDisplay = trim(implode(' - ', array_filter([$currencyCode, $currencyName])), ' -');
+
+        $postedFlag = isset($isPosted) ? (bool) $isPosted : (bool) ($voucher->is_posted ?? false);
+    @endphp
+
+    <div class="no-print-toolbar">
+        <button type="button" class="toolbar-btn primary" onclick="window.print()">
+            طباعة السند
+        </button>
+        <button type="button" class="toolbar-btn" onclick="window.close()">
+            إغلاق
+        </button>
+    </div>
 
     <div class="voucher-container">
 
@@ -354,6 +430,10 @@
                 <div class="subtitle">
                     Receipt Voucher
                 </div>
+
+                <span class="status-badge {{ $postedFlag ? 'posted' : 'draft' }}">
+                    {{ $postedFlag ? 'مرحّل' : 'مسودة (غير مرحّل)' }}
+                </span>
 
             </div>
 
@@ -414,13 +494,7 @@
                 </span>
 
                 <span class="party-value">
-
-                    {{ $voucher->creditAccount->accCode ?? '' }}
-
-                    -
-
-                    {{ $voucher->creditAccount->accName ?? '' }}
-
+                    {{ $creditDisplay !== '' ? $creditDisplay : '—' }}
                 </span>
 
             </div>
@@ -432,13 +506,7 @@
                 </span>
 
                 <span class="party-value">
-
-                    {{ $voucher->debitAccount->accCode ?? '' }}
-
-                    -
-
-                    {{ $voucher->debitAccount->accName ?? '' }}
-
+                    {{ $debitDisplay !== '' ? $debitDisplay : '—' }}
                 </span>
 
             </div>
@@ -475,22 +543,15 @@
                 <tr>
 
                     <td>
-                        مبلغ مقبوض من
-                        {{ $voucher->creditAccount->accName ?? '' }}
+                        مبلغ مقبوض من {{ $creditName !== '' ? $creditName : '—' }}
                     </td>
 
                     <td class="amount-cell">
-                        {{ number_format($voucher->amount, 2) }}
+                        {{ number_format((float) $voucher->amount, 2) }}
                     </td>
 
                     <td class="currency-cell">
-
-                        {{ $voucher->currency->coinsCode ?? '' }}
-
-                        -
-
-                        {{ $voucher->currency->coinsName ?? '' }}
-
+                        {{ $currencyDisplay !== '' ? $currencyDisplay : '—' }}
                     </td>
 
                 </tr>
@@ -501,25 +562,15 @@
                 <tr class="balance-row">
 
                     <td>
-
-                        الرصيد قبل العملية
-
-                        (
-                        {{ $voucher->creditAccount->accName ?? '' }}
-                        )
-
+                        الرصيد قبل العملية ({{ $creditName !== '' ? $creditName : '—' }})
                     </td>
 
                     <td class="amount-cell">
-
-                        {{ number_format($balanceBefore, 2) }}
-
+                        {{ number_format((float) $balanceBefore, 2) }}
                     </td>
 
                     <td class="currency-cell">
-
                         {{ $systemCurrencyCode ?? '—' }}
-
                     </td>
 
                 </tr>
@@ -530,25 +581,15 @@
                 <tr class="balance-row highlight">
 
                     <td>
-
-                        الرصيد بعد العملية
-
-                        (
-                        {{ $voucher->creditAccount->accName ?? '' }}
-                        )
-
+                        الرصيد بعد العملية ({{ $creditName !== '' ? $creditName : '—' }})
                     </td>
 
                     <td class="amount-cell">
-
-                        {{ number_format($balanceAfter, 2) }}
-
+                        {{ number_format((float) $balanceAfter, 2) }}
                     </td>
 
                     <td class="currency-cell">
-
                         {{ $systemCurrencyCode ?? '—' }}
-
                     </td>
 
                 </tr>

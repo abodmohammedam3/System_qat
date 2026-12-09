@@ -9,6 +9,7 @@ use App\Models\Accounting\Coin;
 use App\Models\Accounting\PaymentVoucher;
 use Illuminate\Contracts\Pagination\CursorPaginator;
 use Illuminate\Database\Eloquent\Collection;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -63,7 +64,7 @@ class PaymentVoucherService
                 'error'     => $e->getMessage(),
                 'file'      => $e->getFile(),
                 'line'      => $e->getLine(),
-                'user_id'   => auth()->id(),
+                'user_id'   => Auth::id(),
             ]);
 
             throw new \RuntimeException(
@@ -73,7 +74,14 @@ class PaymentVoucherService
             );
 
         } finally {
-            optional($lock)->release();
+            try {
+                optional($lock)->release();
+            } catch (\Throwable $e) {
+                Log::warning('[PaymentVoucherService] Lock release skipped.', [
+                    'lockKey' => $lockKey,
+                    'error'   => $e->getMessage(),
+                ]);
+            }
         }
     }
 
@@ -238,89 +246,82 @@ class PaymentVoucherService
     // =========================================================
 
     public static function create(array $data): PaymentVoucher
-{
-    $paymentAccountId = (int) ($data['paymentAccountID'] ?? 0);
+    {
+        $paymentAccountId = (int) ($data['paymentAccountID'] ?? 0);
 
-    return self::executeWithLockAndTransaction(
-        'payment_voucher_create_' . $paymentAccountId,
-        'creation',
-        function () use ($data) {
+        return self::executeWithLockAndTransaction(
+            'payment_voucher_create_' . $paymentAccountId,
+            'creation',
+            function () use ($data) {
 
-            /*
-             *  النظام في وضع التهيئة — لا يوجد مستخدمون بعد
-             * الأعمدة created_by / updated_by / posted_by كلها NULLABLE
-             * عند تفعيل auth middleware → سيُملأ تلقائياً
-             */
-            $userId = auth()->id();
+                $userId = Auth::id();
 
-            if ($error = self::validateBalance($data, null)) {
-                throw new \RuntimeException($error);
-            }
+                if ($error = self::validateBalance($data, null)) {
+                    throw new \RuntimeException($error);
+                }
 
-            /* ★ التحقق من الحسابات التحليلية */
-            self::assertPostableAccounts(
-                (int) ($data['beneficiaryAccountID'] ?? 0),
-                (int) ($data['paymentAccountID'] ?? 0)
-            );
-
-            if (empty($data['voucherNumber'])) {
-                $data['voucherNumber'] = self::generateVoucherNumber();
-            }
-
-            if (PaymentVoucher::query()
-                ->where('voucherNumber', $data['voucherNumber'])
-                ->exists()
-            ) {
-                throw new \RuntimeException(
-                    'رقم السند مستخدم مسبقاً. حدّث الصفحة للحصول على رقم جديد.'
+                self::assertPostableAccounts(
+                    (int) ($data['beneficiaryAccountID'] ?? 0),
+                    (int) ($data['paymentAccountID'] ?? 0)
                 );
-            }
 
-            $data['voucherDate']   = $data['voucherDate'] ?? now()->toDateString();
-            $data['amount']        = (float) ($data['amount'] ?? 0);
-            $data['exchangeRate']  = (float) ($data['exchangeRate'] ?? 1);
-            $data['localAmount']   = self::calculateLocalAmount(
-                $data['amount'],
-                $data['exchangeRate']
-            );
-            $data['paymentMethod'] = self::normalizePaymentMethod(
-                $data['paymentMethod'] ?? null
-            );
+                if (empty($data['voucherNumber'])) {
+                    $data['voucherNumber'] = self::generateVoucherNumber();
+                }
 
-            /* ★ null مسموح */
-            $data['created_by'] = $userId;
-            $data['updated_by'] = $userId;
-            $data['is_posted']  = false;
-            $data['posted_at']  = null;
-            $data['posted_by']  = null;
+                if (PaymentVoucher::query()
+                    ->where('voucherNumber', $data['voucherNumber'])
+                    ->exists()
+                ) {
+                    throw new \RuntimeException(
+                        'رقم السند مستخدم مسبقاً. حدّث الصفحة للحصول على رقم جديد.'
+                    );
+                }
 
-            $voucher = PaymentVoucher::create($data);
-            $voucher->load('beneficiaryAccount:accountID,accName');
-
-            $entryID = self::createJournalEntry($voucher);
-
-            if (! $entryID) {
-                throw new \RuntimeException(
-                    'فشل إنشاء القيد المحاسبي للسند. تحقق من صحة البيانات.'
+                $data['voucherDate']   = $data['voucherDate'] ?? now()->toDateString();
+                $data['amount']        = (float) ($data['amount'] ?? 0);
+                $data['exchangeRate']  = (float) ($data['exchangeRate'] ?? 1);
+                $data['localAmount']   = self::calculateLocalAmount(
+                    $data['amount'],
+                    $data['exchangeRate']
                 );
+                $data['paymentMethod'] = self::normalizePaymentMethod(
+                    $data['paymentMethod'] ?? null
+                );
+
+                $data['created_by'] = $userId;
+                $data['updated_by'] = $userId;
+                $data['is_posted']  = false;
+                $data['posted_at']  = null;
+                $data['posted_by']  = null;
+
+                $voucher = PaymentVoucher::create($data);
+                $voucher->load('beneficiaryAccount:accountID,accName');
+
+                $entryID = self::createJournalEntry($voucher);
+
+                if (! $entryID) {
+                    throw new \RuntimeException(
+                        'فشل إنشاء القيد المحاسبي للسند. تحقق من صحة البيانات.'
+                    );
+                }
+
+                $voucher->update([
+                    'entryID'   => $entryID,
+                    'is_posted' => true,
+                    'posted_at' => now(),
+                    'posted_by' => $userId,
+                ]);
+
+                return $voucher->fresh([
+                    'beneficiaryAccount:accountID,accCode,accName,nature',
+                    'paymentAccount:accountID,accCode,accName,nature',
+                    'currency:coinsID,coinsCode,coinsName',
+                    'entry:entryID,entryNo',
+                ]);
             }
-
-            $voucher->update([
-                'entryID'   => $entryID,
-                'is_posted' => true,
-                'posted_at' => now(),
-                'posted_by' => $userId,        // ★ null مسموح
-            ]);
-
-            return $voucher->fresh([
-                'beneficiaryAccount:accountID,accCode,accName,nature',
-                'paymentAccount:accountID,accCode,accName,nature',
-                'currency:coinsID,coinsCode,coinsName',
-                'entry:entryID,entryNo',
-            ]);
-        }
-    );
-}
+        );
+    }
 
     // =========================================================
     // UPDATE
@@ -354,48 +355,64 @@ class PaymentVoucherService
 
                 unset($data['voucherNumber']);
 
-                $merged = array_merge($voucher->toArray(), $data);
-                $merged = array_filter($merged, fn ($v) => $v !== null);
+                $existingDate = $voucher->voucherDate instanceof \Carbon\CarbonInterface
+                    ? $voucher->voucherDate->toDateString()
+                    : (string) $voucher->voucherDate;
 
-                $merged['amount'] = (float) ($data['amount'] ?? $voucher->amount);
-                $merged['exchangeRate'] = (float) (
-                    $data['exchangeRate'] ?? $voucher->exchangeRate ?? 1
+                $voucherDate = ! empty($data['voucherDate'])
+                    ? $data['voucherDate']
+                    : $existingDate;
+
+                $beneficiaryAccountID = (int) (
+                    $data['beneficiaryAccountID'] ?? $voucher->beneficiaryAccountID
                 );
-                $merged['localAmount'] = self::calculateLocalAmount(
-                    $merged['amount'],
-                    $merged['exchangeRate']
+
+                $paymentAccountID = (int) (
+                    $data['paymentAccountID'] ?? $voucher->paymentAccountID
                 );
 
-                if (isset($data['paymentMethod'])) {
-                    $merged['paymentMethod'] = self::normalizePaymentMethod(
-                        $data['paymentMethod']
-                    );
-                }
+                $coinsID = (int) (
+                    $data['coinsID'] ?? $voucher->coinsID
+                );
 
-                if ($error = self::validateBalance($merged, null)) {
+                $amount = array_key_exists('amount', $data) && $data['amount'] !== null
+                    ? (float) $data['amount']
+                    : (float) $voucher->amount;
+
+                $exchangeRate = array_key_exists('exchangeRate', $data) && $data['exchangeRate'] !== null
+                    ? (float) $data['exchangeRate']
+                    : (float) ($voucher->exchangeRate ?? 1);
+
+                $localAmount = self::calculateLocalAmount($amount, $exchangeRate);
+
+                $paymentMethod = array_key_exists('paymentMethod', $data) && $data['paymentMethod'] !== null
+                    ? self::normalizePaymentMethod($data['paymentMethod'])
+                    : self::normalizePaymentMethod($voucher->paymentMethod);
+
+                $notes = array_key_exists('notes', $data)
+                    ? $data['notes']
+                    : $voucher->notes;
+
+                $preparedData = [
+                    'voucherDate'          => $voucherDate,
+                    'beneficiaryAccountID' => $beneficiaryAccountID,
+                    'paymentAccountID'     => $paymentAccountID,
+                    'coinsID'              => $coinsID,
+                    'amount'               => $amount,
+                    'exchangeRate'         => $exchangeRate,
+                    'localAmount'          => $localAmount,
+                    'paymentMethod'        => $paymentMethod,
+                    'notes'                => $notes,
+                    'updated_by'           => Auth::id(),
+                ];
+
+                if ($error = self::validateBalance($preparedData, $voucher)) {
                     throw new \RuntimeException($error);
                 }
 
-                /* ★ التحقق من الحسابات التحليلية */
-                self::assertPostableAccounts(
-                    (int) ($merged['beneficiaryAccountID'] ?? 0),
-                    (int) ($merged['paymentAccountID'] ?? 0)
-                );
+                self::assertPostableAccounts($beneficiaryAccountID, $paymentAccountID);
 
-                $merged['updated_by'] = auth()->id();
-
-                $allowed = [
-                    'voucherDate',
-                    'beneficiaryAccountID', 'paymentAccountID',
-                    'coinsID',
-                    'amount', 'exchangeRate', 'localAmount',
-                    'paymentMethod', 'notes',
-                    'updated_by',
-                ];
-
-                $voucher->update(
-                    array_intersect_key($merged, array_flip($allowed))
-                );
+                $voucher->update($preparedData);
 
                 return $voucher->fresh([
                     'beneficiaryAccount:accountID,accCode,accName,nature',
@@ -439,7 +456,6 @@ class PaymentVoucherService
                     throw new \RuntimeException($error);
                 }
 
-                /* ★ التحقق من الحسابات التحليلية */
                 self::assertPostableAccounts(
                     (int) $voucher->beneficiaryAccountID,
                     (int) $voucher->paymentAccountID
@@ -459,7 +475,7 @@ class PaymentVoucherService
                     'entryID'   => $entryID,
                     'is_posted' => true,
                     'posted_at' => now(),
-                    'posted_by' => auth()->id(),
+                    'posted_by' => Auth::id(),
                 ]);
 
                 return $voucher->fresh([
@@ -507,7 +523,7 @@ class PaymentVoucherService
                     'is_posted'  => false,
                     'posted_at'  => null,
                     'posted_by'  => null,
-                    'updated_by' => auth()->id(),
+                    'updated_by' => Auth::id(),
                 ]);
 
                 $deleted = ! empty($entryID)
@@ -603,7 +619,30 @@ class PaymentVoucherService
             return ['error' => false, 'type' => $type, 'rows' => []];
         }
 
-        /* ★ الحسابات التحليلية فقط */
+        if (! empty($coinsID) && in_array($type, ['cash', 'bank'], true)) {
+            $filteredIds = $type === 'cash'
+                ? Box::query()
+                    ->whereIn('accountID', $ids)
+                    ->where('is_active', 1)
+                    ->where('coinsID', (int) $coinsID)
+                    ->pluck('accountID')
+                    ->map(fn ($i) => (int) $i)
+                    ->all()
+                : Bank::query()
+                    ->whereIn('accountID', $ids)
+                    ->where('is_active', 1)
+                    ->where('coinsID', (int) $coinsID)
+                    ->pluck('accountID')
+                    ->map(fn ($i) => (int) $i)
+                    ->all();
+
+            $ids = $filteredIds;
+
+            if (empty($ids)) {
+                return ['error' => false, 'type' => $type, 'rows' => []];
+            }
+        }
+
         $query = CharAccount::query()
             ->whereIn('accountID', $ids)
             ->where('IsActive', 1)
@@ -623,7 +662,6 @@ class PaymentVoucherService
             return ['error' => false, 'type' => $type, 'rows' => []];
         }
 
-        /* ★ جلب الآباء دفعة واحدة للمصروفات */
         $parentIds = $accounts->pluck('accParent')
             ->filter()
             ->unique()
@@ -668,7 +706,6 @@ class PaymentVoucherService
             ];
 
             if ($type === 'supplier') {
-                /* ★ الأعمدة الفعلية: supName, supPhone */
                 $row['name']  = $entity->supName ?? $account->accName;
                 $row['extra'] = ! empty($entity?->supPhone) ? $entity->supPhone : '—';
 
@@ -720,7 +757,6 @@ class PaymentVoucherService
                 return collect();
             }
 
-            /* ★ الأعمدة الفعلية في جدول Suppliers: supName, supPhone */
             return $model::query()
                 ->whereIn('accountID', $accountIDs)
                 ->get(['accountID', 'supName', 'supPhone'])
@@ -869,16 +905,6 @@ class PaymentVoucherService
     // POSTABLE ACCOUNTS — التحقق من الحسابات التحليلية
     // =========================================================
 
-    /**
-     * يتحقق من أن الحسابين قابلان للترحيل.
-     * استعلام واحد يجلب الحسابين معاً (بلا N+1).
-     *
-     *  الحماية المزدوجة (Defense in Depth):
-     *   - FormRequest يفحصها في مسار HTTP
-     *   - هذه الدالة تفحصها في Service (Jobs, Commands, Tests, ...)
-     *
-     * @throws \RuntimeException إذا كان أي حساب غير موجود أو غير قابل للترحيل
-     */
     private static function assertPostableAccounts(
         int $beneficiaryID,
         int $paymentID
@@ -976,71 +1002,65 @@ class PaymentVoucherService
     // =========================================================
 
     public static function buildPrintData(int $id): array
-{
-    $voucher = self::findForPrint($id);
+    {
+        $voucher = self::findForPrint($id);
 
-    $entryNo = $voucher->entry?->entryNo;
+        $entryNo = $voucher->entry?->entryNo;
 
-    /* رصيد المستفيد فقط — لا نحتاج رصيد حساب الدفع */
-    $beneficiaryBalance = $voucher->beneficiaryAccountID
-        ? AccountBalanceService::getBalanceAroundEntry(
-            (int) $voucher->beneficiaryAccountID,
-            $entryNo
-        )
-        : ['before' => 0.0, 'after' => 0.0, 'nature' => 0];
+        $beneficiaryBalance = $voucher->beneficiaryAccountID
+            ? AccountBalanceService::getBalanceAroundEntry(
+                (int) $voucher->beneficiaryAccountID,
+                $entryNo
+            )
+            : ['before' => 0.0, 'after' => 0.0, 'nature' => 0];
 
-    return [
-        'voucher'            => $voucher,
-        'companyName'        => config('app.company_name')
-                                ?? config('app.name', 'ERP'),
-        'companySubtitle'    => 'نظام إدارة الموارد',
-        'formattedDate'      => $voucher->voucherDate
-                                ? $voucher->voucherDate->format('Y-m-d')
-                                : '—',
-        'paymentMethodText'  => $voucher->payment_method_label,
-        'systemCurrencyCode' => self::getSystemCurrencyCode(),
-        'currencyCode'       => $voucher->currency?->coinsCode ?? '—',
-        'currencyName'       => $voucher->currency?->coinsName ?? '—',
+        return [
+            'voucher'            => $voucher,
+            'companyName'        => config('app.company_name')
+                                    ?? config('app.name', 'ERP'),
+            'companySubtitle'    => 'نظام إدارة الموارد',
+            'formattedDate'      => $voucher->voucherDate
+                                    ? $voucher->voucherDate->format('Y-m-d')
+                                    : '—',
+            'paymentMethodText'  => $voucher->payment_method_label,
+            'systemCurrencyCode' => self::getSystemCurrencyCode(),
+            'currencyCode'       => $voucher->currency?->coinsCode ?? '—',
+            'currencyName'       => $voucher->currency?->coinsName ?? '—',
 
-        // رصيد المستفيد فقط
-        'beneficiaryBalanceBefore' => (float) ($beneficiaryBalance['before'] ?? 0),
-        'beneficiaryBalanceAfter'  => (float) ($beneficiaryBalance['after']  ?? 0),
+            'beneficiaryBalanceBefore' => (float) ($beneficiaryBalance['before'] ?? 0),
+            'beneficiaryBalanceAfter'  => (float) ($beneficiaryBalance['after']  ?? 0),
 
-        'amountWords'        => self::tafqeetAmount(
-                                    (float) $voucher->amount,
-                                    $voucher->currency?->coinsName ?? ''
-                                ),
-        'printTime'          => now()
-                                    ->timezone(config('app.timezone'))
-                                    ->format('Y-m-d H:i'),
-    ];
-}
-
-/**
- * تفقيط المبلغ — يستخدم App\Helpers\Tafqeet::numberToWords
- * يُرجع صيغة احتياطية (رقم + عملة) عند الفشل.
- */
-private static function tafqeetAmount(float $amount, string $currencyName): string
-{
-    if ($amount <= 0) {
-        return '—';
+            'amountWords'        => self::tafqeetAmount(
+                                        (float) $voucher->amount,
+                                        $voucher->currency?->coinsName ?? ''
+                                    ),
+            'printTime'          => now()
+                                        ->timezone(config('app.timezone'))
+                                        ->format('Y-m-d H:i'),
+        ];
     }
 
-    if (class_exists(\App\Helpers\Tafqeet::class)
-        && method_exists(\App\Helpers\Tafqeet::class, 'numberToWords')) {
-        try {
-            return \App\Helpers\Tafqeet::numberToWords($amount, $currencyName);
-        } catch (\Throwable $e) {
-            Log::warning('[PaymentVoucherService] Tafqeet failed.', [
-                'amount' => $amount,
-                'error'  => $e->getMessage(),
-            ]);
+    private static function tafqeetAmount(float $amount, string $currencyName): string
+    {
+        if ($amount <= 0) {
+            return '—';
         }
+
+        if (class_exists(\App\Helpers\Tafqeet::class)
+            && method_exists(\App\Helpers\Tafqeet::class, 'numberToWords')) {
+            try {
+                return \App\Helpers\Tafqeet::numberToWords($amount, $currencyName);
+            } catch (\Throwable $e) {
+                Log::warning('[PaymentVoucherService] Tafqeet failed.', [
+                    'amount' => $amount,
+                    'error'  => $e->getMessage(),
+                ]);
+            }
+        }
+
+        return number_format($amount, 2) . ' ' . trim($currencyName);
     }
 
-    // Fallback
-    return number_format($amount, 2) . ' ' . trim($currencyName);
-}
     // =========================================================
     // HELPERS
     // =========================================================
@@ -1052,7 +1072,7 @@ private static function tafqeetAmount(float $amount, string $currencyName): stri
         return round($amount * $exchangeRate, 2);
     }
 
-    private static function normalizePaymentMethod($value): int
+    private static function normalizePaymentMethod(mixed $value): int
     {
         $method = (int) $value;
         return in_array($method, [PaymentVoucher::PAYMENT_CASH, PaymentVoucher::PAYMENT_BANK], true)
