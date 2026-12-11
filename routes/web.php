@@ -33,6 +33,8 @@ use App\Http\Controllers\Operation\PurchaseDistribution\PurchaseDistributionCont
 
 use App\Http\Controllers\Auth\AuthController;
 use App\Http\Controllers\Admin\UserController;
+use App\Http\Controllers\Sync\SyncApiController;
+use App\Http\Middleware\EnsureSyncToken;
 
 
 // =====================================================
@@ -1215,3 +1217,28 @@ Route::prefix('operation/purchases/distribution')
         Route::get('/{id}',      [PurchaseDistributionController::class, 'show'])->name('show')->where('id', '[0-9]+');
         Route::delete('/{id}',   [PurchaseDistributionController::class, 'destroy'])->name('destroy')->where('id', '[0-9]+');
     });
+
+// =====================================================
+// مزامنة البيانات (محلي ↔ InfinityFree)
+// محمية بترويسة X-Sync-Token (EnsureSyncToken) — لا جلسة ولا CSRF.
+// مستثناة من وسائط web لأنها تُستدعى من CLI النسخة المحلية.
+// كل نقاطها محدودة زمنياً لتناسب حدود الاستضافة المجانية.
+// =====================================================
+Route::prefix('sync')->middleware(EnsureSyncToken::class)->withoutMiddleware([
+    \App\Http\Middleware\EnsureAuthenticated::class,
+    \App\Http\Middleware\EnsureScreenAccess::class,
+    \Illuminate\Foundation\Http\Middleware\ValidateCsrfToken::class,
+])->group(function () {
+    Route::get('/ping',         [SyncApiController::class, 'ping'])->name('sync.ping');
+    Route::get('/counts',       [SyncApiController::class, 'counts'])->name('sync.counts');
+
+    // الدفع (رفع بيانات إلى هذه النسخة)
+    Route::post('/part',        [SyncApiController::class, 'part'])->name('sync.part');
+    Route::post('/commit',      [SyncApiController::class, 'commit'])->name('sync.commit');
+    Route::post('/import-step', [SyncApiController::class, 'importStep'])->name('sync.import-step');
+
+    // السحب (تنزيل بيانات هذه النسخة)
+    Route::get('/export/{session}/meta',  [SyncApiController::class, 'exportMeta'])->name('sync.export-meta');
+    Route::get('/export/{session}/part/{index}', [SyncApiController::class, 'exportPart'])->name('sync.export-part');
+    Route::delete('/export/{session}',    [SyncApiController::class, 'exportCleanup'])->name('sync.export-cleanup');
+});

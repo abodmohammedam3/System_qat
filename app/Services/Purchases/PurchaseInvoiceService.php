@@ -9,6 +9,7 @@ use App\Models\Inventory\Stock;
 use App\Models\Purchases\PurchaseInvoice;
 use App\Models\Purchases\PurchaseInvoiceDetail;
 use App\Services\JournalEntryService;
+use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -16,7 +17,9 @@ use Illuminate\Support\Facades\Log;
 class PurchaseInvoiceService
 {
     private const LOCK_KEY = 'purchase_invoice_write_lock';
-    private const LOCK_TTL = 15;
+    /* أقفال بتوقّع الانتظار بدل الرفض الفوري — انظر SalesInvoiceService */
+    private const LOCK_TTL  = 240;
+    private const LOCK_WAIT = 30;
 
     private const ACCRUED_COSTS_CACHE_KEY  = 'accounting.accrued_purchase_costs_id';
     private const ACCRUED_COSTS_CACHE_TTL  = 3600;
@@ -415,8 +418,15 @@ class PurchaseInvoiceService
     {
         $lock = Cache::lock(self::LOCK_KEY, self::LOCK_TTL);
 
-        if (!$lock->get()) {
-            throw new \RuntimeException('عملية أخرى على فواتير الشراء قيد التنفيذ، حاول بعد قليل');
+        try {
+            // انتظار محدود بدل الرفض الفوري (تعدد المستخدمين).
+            $lock->block(self::LOCK_WAIT);
+        } catch (LockTimeoutException $e) {
+            throw new \RuntimeException(
+                'عملية أخرى على فواتير الشراء قيد التنفيذ — حاول بعد لحظات',
+                0,
+                $e
+            );
         }
 
         try {
@@ -485,10 +495,8 @@ class PurchaseInvoiceService
 
         $this->deleteInventoryMovement($invoice);
 
-        $lastMovement = InventoryMovement::lockForUpdate()
-            ->orderBy('movement_id', 'desc')->first();
-
-        $nextNumber = $lastMovement ? ((int) $lastMovement->display_id + 1) : 1;
+        // الرقم من العداد الذرّي المشترك — بديل نمط آخر صف الهش.
+        $nextNumber = \App\Services\Inventory\InventoryService::nextMovementNumber();
 
         $supplierName = trim((string) optional($invoice->supplierAccount)->accName);
 

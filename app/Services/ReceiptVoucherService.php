@@ -9,6 +9,7 @@ use App\Models\Accounting\Coin;
 use App\Models\Accounting\ReceiptVoucher;
 use App\Models\Customer;
 use Illuminate\Contracts\Cache\Lock;
+use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\Auth;
@@ -18,10 +19,15 @@ use Illuminate\Support\Facades\Log;
 
 class ReceiptVoucherService
 {
-    private const CREATE_LOCK_TTL = 15;
-    private const UPDATE_LOCK_TTL = 15;
-    private const DELETE_LOCK_TTL = 15;
-    private const POST_LOCK_TTL   = 15;
+    /*
+     * أقفال بتوقّع الانتظار بدل الرفض الفوري — انظر SalesInvoiceService.
+     * LOCK_WAIT: انتظار حتى 20 ثانية قبل إعلان الازدحام.
+     */
+    private const CREATE_LOCK_TTL = 90;
+    private const UPDATE_LOCK_TTL = 90;
+    private const DELETE_LOCK_TTL = 90;
+    private const POST_LOCK_TTL   = 90;
+    private const LOCK_WAIT       = 20;
 
     private const CACHE_TTL = 3600;
     private const DESCENDANT_MAX_LEVELS = 10;
@@ -661,8 +667,11 @@ class ReceiptVoucherService
     {
         $lock = Cache::lock($key, $ttl);
 
-        if (! $lock->get()) {
-            throw new \RuntimeException($busyMessage);
+        try {
+            // انتظار محدود بدل الرفض الفوري (تعدد المستخدمين).
+            $lock->block(self::LOCK_WAIT);
+        } catch (LockTimeoutException $e) {
+            throw new \RuntimeException($busyMessage, 0, $e);
         }
 
         return $lock;

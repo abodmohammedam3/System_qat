@@ -9,6 +9,7 @@ use App\Models\Purchases\PurchaseReturnDetail;
 use App\Models\Sales\SalesInvoiceDetail;
 use App\Models\Sales\SalesReturnDetail;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
+use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -22,7 +23,9 @@ use Illuminate\Support\Facades\Log;
 class TypeService
 {
     private const LOCK_KEY = 'type_write_lock';
-    private const LOCK_TTL = 10;
+    /* أقفال بتوقّع الانتظار بدل الرفض الفوري — انظر SalesInvoiceService */
+    private const LOCK_TTL  = 60;
+    private const LOCK_WAIT = 15;
     private const PAGE_SIZE = 100;
 
     /** الجداول التي تستهلك النوع (فحص ما قبل الحذف)
@@ -156,8 +159,11 @@ class TypeService
     {
         $lock = Cache::lock(self::LOCK_KEY, self::LOCK_TTL);
 
-        if (! $lock->get()) {
-            throw new \RuntimeException('عملية أخرى على الأنواع قيد التنفيذ، حاول بعد قليل');
+        try {
+            // انتظار محدود بدل الرفض الفوري (تعدد المستخدمين).
+            $lock->block(self::LOCK_WAIT);
+        } catch (LockTimeoutException $e) {
+            throw new \RuntimeException('عملية أخرى على الأنواع قيد التنفيذ — حاول بعد لحظات', 0, $e);
         }
 
         try {

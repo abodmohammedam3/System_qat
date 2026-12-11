@@ -125,8 +125,13 @@ class InventoryMovementController extends Controller
 
     public function nextNumber()
     {
-        $last = InventoryMovement::orderBy('movement_id', 'desc')->first();
-        $next = $last ? ((int) $last->display_id + 1) : 1;
+        // معاينة الرقم التالي للواجهة: أعلى رقم رقمي + 1 (القيم غير الرقمية
+        // تُتجاهل بأمان عبر CAST). الحجز الفعلي يتم عبر العداد الذرّي عند
+        // الحفظ — قد يختلف الرقم النهائي عند التوازي وهذا سلوك مقصود.
+        $max = DB::table('inventory_movements')
+            ->selectRaw('CAST(MAX(CAST(display_id AS UNSIGNED)) AS UNSIGNED) as max_num')
+            ->value('max_num');
+        $next = ((int) $max) + 1;
 
         return response()->json(['next_number' => (string) $next]);
     }
@@ -153,8 +158,9 @@ class InventoryMovementController extends Controller
         try {
             DB::beginTransaction();
 
-            $last = InventoryMovement::lockForUpdate()->orderBy('movement_id', 'desc')->first();
-            $nextNumber = $last ? ((int) $last->display_id + 1) : 1;
+            // الرقم من العداد الذرّي المشترك (document_counters) — بديل نمط
+            // قراءة آخر صف بقفل فجوة الذي كان يسبب Deadlock عند التوازي.
+            $nextNumber = InventoryService::nextMovementNumber();
 
             $type      = $request->input('movement_type');
             $direction = InventoryMovement::directionForType($type);

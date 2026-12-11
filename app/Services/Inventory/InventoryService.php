@@ -652,10 +652,11 @@ class InventoryService
 
             $inputTotal     = round($usedInputQty * $unitCostInput, 6);
             $unitCostOutput = $outputQty > 0 ? round($inputTotal / $outputQty, 6) : 0;
-            $documentNumber = $this->generateSortingNumber();
+            $documentNumber = $this->nextSortingDocumentNumber();
 
-            $lastMovement = InventoryMovement::lockForUpdate()->orderByDesc('movement_id')->first();
-            $nextDisplayId = $lastMovement ? ((int) $lastMovement->display_id + 1) : 1;
+            // أرقام الحركتين (خروج ثم دخول) من العداد الذرّي المشترك —
+            // بلا قراءة آخر صف ولا أقفال فجوة (سبب Deadlock سابقاً).
+            $nextDisplayId = self::nextMovementNumber();
 
             // OUT
             $outMovement = InventoryMovement::create([
@@ -690,11 +691,11 @@ class InventoryService
                 'total'        => $inputTotal,
             ]);
 
-            // IN
-            $nextDisplayId++;
+            // IN — تخصيص ذرّي مستقل للحركة الثانية (لا زيادة محلية).
+            $inDisplayId = self::nextMovementNumber();
 
             $inMovement = InventoryMovement::create([
-                'display_id'      => (string) $nextDisplayId,
+                'display_id'      => (string) $inDisplayId,
                 'movement_type'   => InventoryMovement::TYPE_SORTING_IN,
                 'direction'       => InventoryMovement::DIRECTION_IN,
                 'movement_date'   => $movementDate,
@@ -745,17 +746,8 @@ class InventoryService
 
     public function generateSortingNumber(): string
     {
-        $lastDoc = InventoryMovement::where('source_type', InventoryMovement::SOURCE_SORTING)
-            ->where('document_number', 'like', 'SORT-%')
-            ->orderByDesc('movement_id')
-            ->value('document_number');
-
-        $lastNumber = 0;
-        if ($lastDoc && preg_match('/SORT-(\d+)/', $lastDoc, $matches)) {
-            $lastNumber = (int) $matches[1];
-        }
-
-        return 'SORT-' . str_pad($lastNumber + 1, 6, '0', STR_PAD_LEFT);
+        // عدّاد ذرّي (document_counters) — بديل النمط القديم بلا قفل.
+        return $this->nextSortingDocumentNumber();
     }
 
     // =====================================================
@@ -907,8 +899,8 @@ class InventoryService
             $reverseOutTotal = round($reversibleOutput * $outputUnitCost, 6);
             $reverseInTotal  = round($sourceBack * $returnedUnitCost, 6);
 
-            $lastMovement  = InventoryMovement::lockForUpdate()->orderByDesc('movement_id')->first();
-            $nextDisplayId = $lastMovement ? ((int) $lastMovement->display_id + 1) : 1;
+            // أرقام الحركتين المعاكسة من العداد الذرّي (بلا أقفال فجوة).
+            $nextDisplayId = self::nextMovementNumber();
 
             // 1) إخراج المتبقي من الوحدات الناتجة (مرتبط بدفعة الناتج نفسها)
             $reverseOutMovement = InventoryMovement::create([
@@ -938,11 +930,11 @@ class InventoryService
                 'total'                => $reverseOutTotal,
             ]);
 
-            $nextDisplayId++;
+            $reverseInDisplayId = self::nextMovementNumber();
 
             // 2) إرجاع ما يقابلها إلى وحدة المصدر (مرتبط بدفعة المصدر الأصلية)
             $reverseInMovement = InventoryMovement::create([
-                'display_id'      => (string) $nextDisplayId,
+                'display_id'      => (string) $reverseInDisplayId,
                 'movement_type'   => InventoryMovement::TYPE_SORTING_IN,
                 'direction'       => InventoryMovement::DIRECTION_IN,
                 'movement_date'   => now()->format('Y-m-d'),
@@ -990,4 +982,32 @@ class InventoryService
 
     public function applyMovement(InventoryMovement $movement): void { /* No-op */ }
     public function reverseMovement(InventoryMovement $movement): void { /* No-op */ }
+
+    // =====================================================
+    // أرقام حركات المخزون — عدّاد ذرّي مشترك
+    // =====================================================
+    /**
+     * الرقم التالي (display_id) لحركة مخزنية — عبر DocumentNumbering
+     * (صف عداد مع lockForUpdate داخل معاملة) بدل نمط قراءة آخر صف ثم
+     * ((int) display_id + 1) الذي كان يسبب:
+     *   1) تصادم Duplicate entry عندما يحمل آخر صف قيمة غير رقمية.
+     *   2) Deadlock (خطأ 1213) عند التوازي بسبب أقفال الفجوة على آخر صف.
+     *
+     * العداد لا يتناقص ولا يعيد استخدام الأرقام المحذوفة (فلسفة F-17).
+     */
+    public static function nextMovementNumber(): int
+    {
+        return \App\Services\DocumentNumbering::allocateSynced('inventory_movements');
+    }
+
+    /**
+     * رقم مستند الفرز التالي (SORT-000123) — عبر نفس العداد الذرّي
+     * بدل قراءة آخر مستند SORT بلا قفل (نمط سباق كلاسيكي).
+     */
+    public function nextSortingDocumentNumber(): string
+    {
+        $next = \App\Services\DocumentNumbering::allocate('sorting_documents');
+
+        return 'SORT-' . str_pad((string) $next, 6, '0', STR_PAD_LEFT);
+    }
 }

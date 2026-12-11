@@ -13,6 +13,7 @@ use App\Models\Sales\SalesInvoice;
 use App\Models\Sales\SalesInvoiceDetail;
 use App\Services\Inventory\InventoryService;
 use App\Services\JournalEntryService;
+use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -38,7 +39,9 @@ class SalesReturnService
     // =========================================================
 
     private const LOCK_KEY = 'sales_return_write_lock';
-    private const LOCK_TTL = 15;
+    /* أقفال بتوقّع الانتظار بدل الرفض الفوري — انظر SalesInvoiceService */
+    private const LOCK_TTL  = 240;
+    private const LOCK_WAIT = 30;
     private const ACCOUNT_CACHE_TTL = 3600;
 
     private const SALES_RETURNS_REVENUE_SYSTEM_KEY = 'sales_returns';
@@ -243,9 +246,14 @@ class SalesReturnService
     {
         $lock = Cache::lock(self::LOCK_KEY, self::LOCK_TTL);
 
-        if (!$lock->get()) {
+        try {
+            // انتظار محدود بدل الرفض الفوري (تعدد المستخدمين).
+            $lock->block(self::LOCK_WAIT);
+        } catch (LockTimeoutException $e) {
             throw new \RuntimeException(
-                'عملية أخرى على مرتجعات البيع قيد التنفيذ، حاول بعد قليل'
+                'عملية أخرى على مرتجعات البيع قيد التنفيذ — حاول بعد لحظات',
+                0,
+                $e
             );
         }
 
@@ -424,13 +432,8 @@ class SalesReturnService
 
         $this->deleteInventoryMovement($salesReturn);
 
-        $lastMovement = InventoryMovement::lockForUpdate()
-            ->orderBy('movement_id', 'desc')
-            ->first();
-
-        $nextNumber = $lastMovement
-            ? ((int) $lastMovement->display_id + 1)
-            : 1;
+        // الرقم من العداد الذرّي المشترك — بديل نمط آخر صف الهش.
+        $nextNumber = InventoryService::nextMovementNumber();
 
         $firstDetail     = $salesReturn->details->first();
         $headerWarehouse = $salesReturn->warehouse_id

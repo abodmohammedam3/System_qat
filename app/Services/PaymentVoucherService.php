@@ -16,8 +16,9 @@ use Illuminate\Support\Facades\Log;
 
 class PaymentVoucherService
 {
-    private const LOCK_TTL = 15;
-    private const LOCK_WAIT = 10;
+    /* أقفال بتوقّع الانتظار — رفع TTL ليعمل مع البيانات الكبيرة (ملايين الصفوف). */
+    private const LOCK_TTL = 90;
+    private const LOCK_WAIT = 20;
     private const CACHE_TTL = 3600;
     private const DESCENDANT_MAX_LEVELS = 10;
 

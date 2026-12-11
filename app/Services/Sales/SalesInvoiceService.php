@@ -11,6 +11,7 @@ use App\Models\Sales\SalesInvoice;
 use App\Models\Sales\SalesInvoiceDetail;
 use App\Services\Inventory\InventoryService;
 use App\Services\JournalEntryService;
+use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -23,7 +24,18 @@ class SalesInvoiceService
     // =========================================================
 
     private const LOCK_KEY = 'sales_invoice_write_lock';
-    private const LOCK_TTL = 15;
+    /*
+     * الأقفال وتعدد المستخدمين:
+     *  - LOCK_TTL: مدة حيازة القفل. كانت 15 ثانية وكان يكفي لعملية واحدة
+     *    فقط؛ مع بيانات كبيرة (ملايين الصفوف) قد تتجاوز العملية المدة فينتهي
+     *    القفل أثناء العمل وتبدأ عملية أخرى بالتداخل. 240 ثانية تعطي هامشاً
+     *    آمناً، والقفل يُحرَّر فوراً في finally عند اكتمال العمل أو فشلها.
+     *  - LOCK_WAIT: مدة انتظار المستخدم الآخر للحصول على القفل بدل رفضه
+     *    فوراً (السلوك القديم كان يرمي «عملية أخرى قيد التنفيذ» بعد ميلي
+     *    ثوانٍ من التوازي).
+     */
+    private const LOCK_TTL  = 240;
+    private const LOCK_WAIT = 30;
 
     private const INVENTORY_ACCOUNT_CACHE_TTL = 3600;
 
@@ -313,9 +325,15 @@ public function update(int $id, array $data): SalesInvoice
     {
         $lock = Cache::lock(self::LOCK_KEY, self::LOCK_TTL);
 
-        if (!$lock->get()) {
+        try {
+            // انتظار محدود بدل الرفض الفوري: عمليات المستخدمين المتزامنة
+            // تُنفّذ بالتتابع (serialize) والرفض يحدث فقط بعد استنفاد LOCK_WAIT.
+            $lock->block(self::LOCK_WAIT);
+        } catch (LockTimeoutException $e) {
             throw new \RuntimeException(
-                'عملية أخرى على فواتير البيع قيد التنفيذ، حاول بعد قليل'
+                'عملية أخرى على فواتير البيع قيد التنفيذ — حاول بعد لحظات',
+                0,
+                $e
             );
         }
 
@@ -494,13 +512,10 @@ public function update(int $id, array $data): SalesInvoice
             ? InventoryMovement::TYPE_SALE_DISTRIBUTION
             : InventoryMovement::TYPE_SALE;
 
-        $lastMovement = InventoryMovement::lockForUpdate()
-            ->orderBy('movement_id', 'desc')
-            ->first();
-
-        $nextNumber = $lastMovement
-            ? ((int) $lastMovement->display_id + 1)
-            : 1;
+        // الرقم من العداد الذرّي المشترك (document_counters) — بديل نمط
+        // قراءة آخر صف ثم ((int) display_id + 1) الذي كان يسبب Duplicate
+        // entry مع القيم غير الرقمية وDeadlock عند التوازي.
+        $nextNumber = InventoryService::nextMovementNumber();
 
         $firstDetail     = $invoice->details->first();
         $headerWarehouse = $firstDetail ? $firstDetail->warehouse_id : null;

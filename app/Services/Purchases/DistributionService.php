@@ -9,6 +9,7 @@ use App\Models\Purchases\DistributionDetail;
 use App\Models\Purchases\DistributionLog;
 use App\Models\Sales\SalesInvoice;
 use App\Services\Sales\SalesInvoiceService;
+use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Database\Eloquent\Collection as EloquentCollection;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
@@ -78,12 +79,16 @@ class DistributionService
         }
 
         $lockKey = "distribution_issue_customer_{$customerId}";
-        $lock = Cache::lock($lockKey, 20);
+        $lock = Cache::lock($lockKey, 120);
 
-        if (!$lock->get()) {
+        try {
+            // انتظار محدود بدل الرفض الفوري (تعدد المستخدمين على نفس العميل).
+            $lock->block(15);
+        } catch (LockTimeoutException $e) {
             throw new \RuntimeException(
                 'عملية إصدار فاتورة أخرى لنفس العميل قيد التنفيذ. حاول بعد قليل.',
-                409
+                409,
+                $e
             );
         }
 
