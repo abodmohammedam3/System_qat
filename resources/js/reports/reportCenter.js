@@ -555,7 +555,10 @@ function rcRenderTotals() {
 
     const chips = entries.map(([key, value]) => {
         const column = RC.columns.find((c) => c.key === key);
-        const label = column ? column.label : key;
+        // التسمية: من العمود المطابق، وإلا من تسميات عربية يمررها التقرير
+        // عبر meta.totals_labels (لمفاتيح KPI التي لا تقابل أعمدة).
+        const labelMap = RC.meta?.totals_labels || {};
+        const label = column ? column.label : (labelMap[key] ?? key);
 
         const labelEl = rcEl('small', {
             className: 'rc-kpi-label',
@@ -592,7 +595,10 @@ function rcAmountClass(column, value) {
     if (isNaN(num) || num === 0) return '';
 
     if (column.color === 'red') return 'amount-red';
-    if (column.color === 'green') return 'amount-green';
+    // القيم السالبة حمراء دائماً حتى في الأعمدة الخضراء (خسائر/مرتجعات) —
+    // والموجب يبقى بلون العمود المعرف.
+    if (column.color === 'green') return num < 0 ? 'amount-red' : 'amount-green';
+    if (num < 0 && (column.type === 'money' || column.type === 'number')) return 'amount-neg';
 
     const key = column.key;
     if (key === 'debit') return num > 0 ? 'amount-debit' : '';

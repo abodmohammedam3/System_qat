@@ -246,10 +246,15 @@
 
                         $amountClass = '';
                         if ($value !== null && $value !== '' && (float) $value != 0) {
+                            $negative = (float) $value < 0;
                             if (($column['color'] ?? '') === 'red') {
                                 $amountClass = 'amount-red';
                             } elseif (($column['color'] ?? '') === 'green') {
-                                $amountClass = 'amount-green';
+                                // القيم السالبة حمراء حتى في الأعمدة الخضراء (خسائر/مرتجعات)
+                                $amountClass = $negative ? 'amount-red' : 'amount-green';
+                            } elseif ($negative && in_array($type, ['money', 'number'])) {
+                                // أي قيمة سالبة بلا لون معرف = حمراء
+                                $amountClass = 'amount-neg';
                             } elseif ($column['key'] === 'debit' && (float) $value > 0) {
                                 $amountClass = 'amount-debit';
                             } elseif ($column['key'] === 'credit' && (float) $value > 0) {
@@ -291,10 +296,15 @@
 
                         $amountClass = '';
                         if ($totalValue !== null && (float) $totalValue != 0) {
+                            $negative = (float) $totalValue < 0;
                             if (($column['color'] ?? '') === 'red') {
                                 $amountClass = 'amount-red';
                             } elseif (($column['color'] ?? '') === 'green') {
-                                $amountClass = 'amount-green';
+                                // القيم السالبة حمراء حتى في الأعمدة الخضراء
+                                $amountClass = $negative ? 'amount-red' : 'amount-green';
+                            } elseif ($negative && in_array($column['type'] ?? '', ['money', 'number'])) {
+                                // أي قيمة سالبة بلا لون معرف = حمراء
+                                $amountClass = 'amount-neg';
                             } elseif ($column['key'] === 'debit' && (float) $totalValue > 0) {
                                 $amountClass = 'amount-debit';
                             } elseif ($column['key'] === 'credit' && (float) $totalValue > 0) {

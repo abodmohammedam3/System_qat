@@ -101,7 +101,8 @@ class ReportCenterController extends Controller
         // المصادر ثابتة نسبياً (حسابات/أصناف/عملات) — تُخزَّن مؤقتاً
         // لتفادي تنفيذ 4 استعلامات في كل فتح للشاشة.
         // v3: إزالة تكرار "الكل" من voucherTypes (الواجهة تضيفه كخيار افتراضي بقيمة فارغة)
-        $sources = Cache::remember('reports.sources.v3', 3600, function () {
+        // v4: إضافة مصدر العملاء (فلتر العميل في ملخص التوزيع)
+        $sources = Cache::remember('reports.sources.v4', 3600, function () {
 
             $accounts = CharAccount::query()
                 ->where('isPostable', 1)
@@ -112,6 +113,11 @@ class ReportCenterController extends Controller
                 ->where('is_active', 1)
                 ->orderBy('itemID')
                 ->get(['itemID', 'itemName2']);
+
+            $customers = Customer::query()
+                ->where('is_active', 1)
+                ->orderBy('CustomersName2')
+                ->get(['CustomersID', 'CustomersName2']);
 
             $coins = Coin::query()
                 ->orderBy('coinsID')
@@ -136,6 +142,10 @@ class ReportCenterController extends Controller
                 'coins'        => $coins->map(fn ($c) => [
                     'id'   => $c->coinsID,
                     'text' => $c->coinsName,
+                ])->values()->all(),
+                'customers'    => $customers->map(fn ($c) => [
+                    'id'   => $c->CustomersID,
+                    'text' => $c->CustomersName2,
                 ])->values()->all(),
                 'docTypes'     => $docTypes->values()->all(),
                 // "الكل" لا يُدرج هنا — الواجهة تضيفه تلقائياً كخيار أول بقيمة فارغة
