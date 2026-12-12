@@ -1,0 +1,289 @@
+<?php
+/**
+ * System_qat - Unified PHP Helper (db_helper.php)
+ * Safely parses .env without exposing secrets to cmd.exe or logs,
+ * validates PHP & extensions, tests MySQL PDO connections, inspects DB state,
+ * creates databases (in new-install mode), and runs mysqldump securely
+ * via a temporary --defaults-extra-file deleted immediately after use.
+ */
+
+declare(strict_types=1);
+
+if (PHP_SAPI !== 'cli') {
+    fwrite(STDERR, "CLI only.\n");
+    exit(1);
+}
+
+$cmd = $argv[1] ?? '';
+$projectDir = $argv[2] ?? '';
+
+if ($cmd === '' || $projectDir === '') {
+    fwrite(STDERR, "Usage: php db_helper.php <command> <project_dir> [extra_args...]\n");
+    exit(2);
+}
+
+$projectDir = rtrim($projectDir, "\\/");
+
+function parseEnvFile(string $envPath): array
+{
+    if (!is_file($envPath)) {
+        return [];
+    }
+    $lines = file($envPath, FILE_IGNORE_NEW_LINES);
+    if ($lines === false) {
+        return [];
+    }
+    $vars = [];
+    foreach ($lines as $line) {
+        $trimmed = trim($line);
+        if ($trimmed === '' || str_starts_with($trimmed, '#')) {
+            continue;
+        }
+        if (str_starts_with($trimmed, 'export ')) {
+            $trimmed = trim(substr($trimmed, 7));
+        }
+        $pos = strpos($trimmed, '=');
+        if ($pos === false) {
+            continue;
+        }
+        $key = trim(substr($trimmed, 0, $pos));
+        $val = trim(substr($trimmed, $pos + 1));
+
+        if ($val !== '' && (($val[0] === '"' && str_ends_with($val, '"')) || ($val[0] === "'" && str_ends_with($val, "'")))) {
+            $quote = $val[0];
+            $val = substr($val, 1, -1);
+            if ($quote === '"') {
+                $val = str_replace(['\\n', '\\r', '\\"', '\\\\'], ["\n", "\r", '"', '\\'], $val);
+            }
+        } else {
+            // Strip inline comments for unquoted values
+            $hashPos = strpos($val, ' #');
+            if ($hashPos !== false) {
+                $val = trim(substr($val, 0, $hashPos));
+            }
+        }
+        $vars[$key] = $val;
+    }
+    return $vars;
+}
+
+function getDbConfig(string $projectDir): array
+{
+    $env = parseEnvFile($projectDir . DIRECTORY_SEPARATOR . '.env');
+    return [
+        'host' => $env['DB_HOST'] ?? '127.0.0.1',
+        'port' => $env['DB_PORT'] ?? '3306',
+        'database' => $env['DB_DATABASE'] ?? '',
+        'username' => $env['DB_USERNAME'] ?? 'root',
+        'password' => $env['DB_PASSWORD'] ?? '',
+        'app_url' => $env['APP_URL'] ?? 'http://127.0.0.1:8000',
+        'app_key' => $env['APP_KEY'] ?? '',
+    ];
+}
+
+function createPdo(array $cfg, bool $withDb = true): PDO
+{
+    $dsn = sprintf('mysql:host=%s;port=%s;charset=utf8mb4', $cfg['host'], $cfg['port']);
+    if ($withDb && $cfg['database'] !== '') {
+        $dsn .= ';dbname=' . $cfg['database'];
+    }
+    return new PDO($dsn, $cfg['username'], $cfg['password'], [
+        PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
+        PDO::ATTR_TIMEOUT => 5,
+    ]);
+}
+
+switch ($cmd) {
+    case 'check-php':
+        if (version_compare(PHP_VERSION, '8.2.0', '<')) {
+            fwrite(STDERR, 'PHP 8.2+ required. Found: ' . PHP_VERSION . "\n");
+            exit(10);
+        }
+        $required = ['pdo_mysql', 'mbstring', 'openssl', 'tokenizer', 'xml', 'ctype', 'json', 'bcmath', 'fileinfo'];
+        $missing = [];
+        foreach ($required as $ext) {
+            if (!extension_loaded($ext)) {
+                $missing[] = $ext;
+            }
+        }
+        if ($missing !== []) {
+            fwrite(STDERR, 'Missing required PHP extensions: ' . implode(', ', $missing) . "\n");
+            exit(11);
+        }
+        echo 'PHP_VERSION=' . PHP_VERSION . "\n";
+        exit(0);
+
+    case 'get-safe-info':
+        // Outputs ONLY non-secret metadata safe for Batch/Logs
+        $cfg = getDbConfig($projectDir);
+        echo 'DB_HOST=' . $cfg['host'] . "\n";
+        echo 'DB_PORT=' . $cfg['port'] . "\n";
+        echo 'DB_DATABASE=' . $cfg['database'] . "\n";
+        echo 'DB_USERNAME=' . $cfg['username'] . "\n";
+        echo 'APP_URL=' . $cfg['app_url'] . "\n";
+        echo 'HAS_APP_KEY=' . ($cfg['app_key'] !== '' ? '1' : '0') . "\n";
+        exit(0);
+
+    case 'test-db-server':
+        $cfg = getDbConfig($projectDir);
+        if ($cfg['database'] === '') {
+            fwrite(STDERR, "DB_DATABASE is empty in .env\n");
+            exit(20);
+        }
+        try {
+            createPdo($cfg, false);
+            echo "MYSQL_AUTH_OK\n";
+            exit(0);
+        } catch (Throwable $e) {
+            fwrite(STDERR, 'MySQL connection/auth error: ' . $e->getMessage() . "\n");
+            exit(21);
+        }
+
+    case 'inspect-db':
+        $cfg = getDbConfig($projectDir);
+        if ($cfg['database'] === '') {
+            fwrite(STDERR, "DB_DATABASE is empty in .env\n");
+            exit(20);
+        }
+        try {
+            $pdo = createPdo($cfg, false);
+            $stmt = $pdo->prepare('SELECT SCHEMA_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = ?');
+            $stmt->execute([$cfg['database']]);
+            $exists = (bool)$stmt->fetchColumn();
+            if (!$exists) {
+                echo "DB_STATE=NOT_EXISTS\n";
+                echo "TABLE_COUNT=0\n";
+                echo "HAS_MIGRATIONS=0\n";
+                exit(0);
+            }
+            $stmtCount = $pdo->prepare('SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = ?');
+            $stmtCount->execute([$cfg['database']]);
+            $tableCount = (int)$stmtCount->fetchColumn();
+
+            $stmtMig = $pdo->prepare("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'migrations'");
+            $stmtMig->execute([$cfg['database']]);
+            $hasMig = ((int)$stmtMig->fetchColumn()) > 0 ? '1' : '0';
+
+            echo 'DB_STATE=' . ($tableCount === 0 ? 'EMPTY' : 'HAS_TABLES') . "\n";
+            echo 'TABLE_COUNT=' . $tableCount . "\n";
+            echo 'HAS_MIGRATIONS=' . $hasMig . "\n";
+            exit(0);
+        } catch (Throwable $e) {
+            fwrite(STDERR, 'Database inspection failed: ' . $e->getMessage() . "\n");
+            exit(22);
+        }
+
+    case 'create-db':
+        $cfg = getDbConfig($projectDir);
+        if ($cfg['database'] === '') {
+            fwrite(STDERR, "DB_DATABASE is empty in .env\n");
+            exit(20);
+        }
+        if (!preg_match('/^[a-zA-Z0-9_]+$/', $cfg['database'])) {
+            fwrite(STDERR, "Invalid DB_DATABASE name characters.\n");
+            exit(23);
+        }
+        try {
+            $pdo = createPdo($cfg, false);
+            $pdo->exec('CREATE DATABASE IF NOT EXISTS `' . $cfg['database'] . '` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci');
+            echo "DB_CREATED_OK\n";
+            exit(0);
+        } catch (Throwable $e) {
+            fwrite(STDERR, 'Failed to create database (check privileges): ' . $e->getMessage() . "\n");
+            exit(24);
+        }
+
+    case 'backup-db':
+        $mysqldumpExe = $argv[3] ?? '';
+        $outFile = $argv[4] ?? '';
+        if ($mysqldumpExe === '' || $outFile === '' || !is_file($mysqldumpExe)) {
+            fwrite(STDERR, "mysqldump executable or output path invalid.\n");
+            exit(30);
+        }
+        $cfg = getDbConfig($projectDir);
+        if ($cfg['database'] === '') {
+            fwrite(STDERR, "DB_DATABASE is empty in .env\n");
+            exit(20);
+        }
+        // Verify connection first
+        try {
+            createPdo($cfg, true);
+        } catch (Throwable $e) {
+            fwrite(STDERR, 'Cannot connect to target database before backup: ' . $e->getMessage() . "\n");
+            exit(31);
+        }
+
+        // Write secure temporary defaults-extra-file (never pass password on CLI)
+        $tmpCnf = tempnam(sys_get_temp_dir(), 'sq_my_');
+        if ($tmpCnf === false) {
+            fwrite(STDERR, "Could not create temporary MySQL config file.\n");
+            exit(32);
+        }
+        $cnfContent = "[client]\n"
+            . 'host=' . $cfg['host'] . "\n"
+            . 'port=' . $cfg['port'] . "\n"
+            . 'user=' . $cfg['username'] . "\n"
+            . 'password="' . str_replace(['\\', '"'], ['\\\\', '\\"'], $cfg['password']) . "\"\n";
+        file_put_contents($tmpCnf, $cnfContent);
+
+        // Restrict permissions on Windows if icacls is available
+        if (DIRECTORY_SEPARATOR === '\\') {
+            $user = getenv('USERNAME') ?: '';
+            if ($user !== '') {
+                @exec('icacls ' . escapeshellarg($tmpCnf) . ' /inheritance:r /grant:r ' . escapeshellarg($user . ':F') . ' >NUL 2>&1');
+            }
+        } else {
+            @chmod($tmpCnf, 0600);
+        }
+
+        $cmdLine = escapeshellarg($mysqldumpExe)
+            . ' --defaults-extra-file=' . escapeshellarg($tmpCnf)
+            . ' --single-transaction --routines --triggers --quick --hex-blob '
+            . escapeshellarg($cfg['database']);
+
+        $descriptors = [
+            0 => ['pipe', 'r'],
+            1 => ['file', $outFile, 'w'],
+            2 => ['pipe', 'w'],
+        ];
+        $proc = proc_open($cmdLine, $descriptors, $pipes);
+        $exitCode = 1;
+        $errOut = '';
+        if (is_resource($proc)) {
+            fclose($pipes[0]);
+            $errOut = stream_get_contents($pipes[2]);
+            fclose($pipes[2]);
+            $exitCode = proc_close($proc);
+        }
+        @unlink($tmpCnf);
+
+        if ($exitCode !== 0 || !is_file($outFile) || filesize($outFile) < 64) {
+            @unlink($outFile);
+            fwrite(STDERR, "mysqldump failed (code $exitCode): " . trim($errOut) . "\n");
+            exit(33);
+        }
+        echo 'BACKUP_SIZE=' . filesize($outFile) . "\n";
+        exit(0);
+
+    case 'health-check':
+        // Verify Laravel DB connection + Vite manifest
+        $manifest = $projectDir . DIRECTORY_SEPARATOR . 'public' . DIRECTORY_SEPARATOR . 'build' . DIRECTORY_SEPARATOR . 'manifest.json';
+        if (!is_file($manifest)) {
+            fwrite(STDERR, "Missing public/build/manifest.json (Vite assets).\n");
+            exit(40);
+        }
+        $cfg = getDbConfig($projectDir);
+        try {
+            $pdo = createPdo($cfg, true);
+            $pdo->query('SELECT 1');
+        } catch (Throwable $e) {
+            fwrite(STDERR, 'Post-update DB health check failed: ' . $e->getMessage() . "\n");
+            exit(41);
+        }
+        echo "HEALTH_CHECK_OK\n";
+        exit(0);
+
+    default:
+        fwrite(STDERR, "Unknown command: $cmd\n");
+        exit(3);
+}
