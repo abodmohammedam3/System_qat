@@ -129,6 +129,9 @@
 {{-- مودال اختيار الحساب — خاص بمركز التقارير --}}
 @include('reports.accountPicker')
 
+{{-- مودال اختيار فاتورة الشراء — خاص بمركز التقارير --}}
+@include('reports.invoicePicker')
+
 @endsection
 
 @push('scripts')

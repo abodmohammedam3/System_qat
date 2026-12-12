@@ -12,6 +12,8 @@
 
 const RC = {
     config: null,
+    invPickerTargetId: null,
+    invPickerIsOpen: false,
     definitions: [],
     activeKey: null,
     sources: null,
@@ -152,7 +154,7 @@ function rcOpenPrintPreview() {
    2) مصادر القوائم المنسدلة
    ════════════════════════════════════════════════════════ */
 
-const RC_SOURCES_CACHE_KEY = 'rc.sources.v1';
+const RC_SOURCES_CACHE_KEY = 'rc.sources.v2';
 
 function rcReadSourcesCache() {
     try {
@@ -343,6 +345,9 @@ function rcRenderFilters() {
             case 'item':
                 control = rcBuildSelect(filter, id);
                 break;
+            case 'invoice':
+                control = rcBuildInvoicePicker(filter, id);
+                break;
             default: {
                 control = rcEl('input', {
                     className: 'form-control form-control-sm',
@@ -375,6 +380,11 @@ function rcRenderFilters() {
                     : (filter.mode === 'child' ? 'child' : 'all');
                 rcAttachPickerFieldEvents(textInput, id, pickerMode);
             }
+        }
+
+        if (filter.type === 'invoice') {
+            const invInput = wrapper.querySelector(`#${id}-text`);
+            if (invInput) rcAttachInvoicePickerEvents(invInput, id);
         }
     });
 
@@ -553,7 +563,11 @@ function rcRenderTotals() {
         return;
     }
 
-    const chips = entries.map(([key, value]) => {
+    const chips = entries
+        // القيم الفارغة (null) لا تُرسم — مثل الكمية/الوزن في ملخص التوزيع
+        // (لا تصح جمع وحدات مختلفة) وإلا ظهرت 0.00 زائفة.
+        .filter(([, value]) => value !== null && value !== undefined)
+        .map(([key, value]) => {
         const column = RC.columns.find((c) => c.key === key);
         // التسمية: من العمود المطابق، وإلا من تسميات عربية يمررها التقرير
         // عبر meta.totals_labels (لمفاتيح KPI التي لا تقابل أعمدة).
@@ -1045,6 +1059,19 @@ function rcInit() {
         const clearTrigger = event.target.closest('[data-picker-clear]');
         if (clearTrigger) {
             rcCancelPicker(clearTrigger.dataset.pickerClear);
+            return;
+        }
+
+        // ── نافذة اختيار فواتير الشراء (فلتر invoice) ──
+        const invOpen = event.target.closest('[data-invpicker-open]');
+        if (invOpen) {
+            rcOpenInvoicePicker(invOpen.dataset.invpickerOpen);
+            return;
+        }
+
+        const invClear = event.target.closest('[data-invpicker-clear]');
+        if (invClear) {
+            rcCancelInvoicePicker(invClear.dataset.invpickerClear);
         }
     });
 
@@ -1076,6 +1103,28 @@ function rcInit() {
                 }
                 rcUnlockFilters();
             }
+        });
+    }
+
+    // ── نافذة اختيار فواتير الشراء (فلتر invoice) ──
+    const invPickerModalEl = document.getElementById('rcInvoicePickerModal');
+    if (invPickerModalEl) {
+        document.getElementById('rcInvPickerSearch')?.addEventListener('input', () => {
+            clearTimeout(rcInvPickerSearchTimer);
+            rcInvPickerSearchTimer = setTimeout(rcRenderInvoicePickerList, 150);
+        });
+
+        document.getElementById('rcInvPickerClear')?.addEventListener('click', () => {
+            const search = document.getElementById('rcInvPickerSearch');
+            if (search) {
+                search.value = '';
+                search.focus();
+            }
+            rcRenderInvoicePickerList();
+        });
+
+        invPickerModalEl.addEventListener('hidden.bs.modal', () => {
+            RC.invPickerIsOpen = false;
         });
     }
 
@@ -1129,6 +1178,7 @@ function rcShowSkeleton() {
 const RC_PICKER_CACHE_KEY = 'rc.picker.v1';
 const RC_PICKER_MAX_RENDER = 300;
 let rcPickerSearchTimer = null;
+let rcInvPickerSearchTimer = null;
 
 // ── R11.4: rcBuildAccountPicker مع restrict ──
 function rcBuildAccountPicker(filter, id) {
@@ -1606,6 +1656,188 @@ function rcIsInventoryAccount(account) {
     }
 
     return false;
+}
+
+/* ════════════════════════════════════════════════════════
+   12-ب) نافذة اختيار فواتير الشراء (فلتر invoice)
+   نفس نمط نافذة الحسابات: بحث محلي + جدول + اختيار بالكليك.
+   المصدر: RC.sources.purchaseInvoices (id = invoice_number فريد).
+   ════════════════════════════════════════════════════════ */
+
+function rcBuildInvoicePicker(filter, id) {
+    const hidden = rcEl('input');
+    hidden.type = 'hidden';
+    hidden.id = id;
+    hidden.value = filter.value ?? '';
+
+    const text = rcEl('input', { className: 'form-control', attrs: { autocomplete: 'off' } });
+    text.type = 'text';
+    text.id = `${id}-text`;
+    text.dataset.invpickerOpen = id;
+    text.placeholder = filter.placeholder ?? 'اضغط Enter لاختيار فاتورة...';
+
+    const searchBtn = rcEl('button', {
+        className: 'btn btn-outline-secondary',
+        title: 'اختيار فاتورة',
+        children: [rcIcon('bi-search')],
+    });
+    searchBtn.type = 'button';
+    searchBtn.dataset.invpickerOpen = id;
+
+    const clearBtn = rcEl('button', {
+        className: 'btn btn-outline-secondary',
+        title: 'مسح الاختيار',
+        children: [rcIcon('bi-x-lg')],
+    });
+    clearBtn.type = 'button';
+    clearBtn.dataset.invpickerClear = id;
+
+    const group = rcEl('div', {
+        className: 'input-group input-group-sm',
+        children: [text, searchBtn, clearBtn],
+    });
+
+    return rcEl('div', { children: [hidden, group] });
+}
+
+function rcAttachInvoicePickerEvents(textInput, hiddenId) {
+    if (!textInput) return;
+
+    const colWrapper = textInput.closest('.rc-filter-col');
+
+    textInput.addEventListener('input', () => {
+        if (textInput.value.trim().length > 0) {
+            rcLockFilters(colWrapper);
+        } else {
+            rcUnlockFilters();
+        }
+    });
+
+    textInput.addEventListener('keydown', (e) => {
+        if (e.isComposing) return;
+
+        if (e.key === 'Enter') {
+            e.preventDefault();
+            rcOpenInvoicePicker(hiddenId);
+            return;
+        }
+
+        if (e.key === 'Escape') {
+            e.preventDefault();
+            rcCancelInvoicePicker(hiddenId);
+        }
+    });
+
+    textInput.addEventListener('dblclick', () => rcOpenInvoicePicker(hiddenId));
+
+    textInput.addEventListener('blur', () => {
+        if (textInput.value.length > 0 && !RC.invPickerIsOpen) {
+            setTimeout(() => textInput.focus(), 0);
+        }
+    });
+}
+
+function rcInvoicePickerItems() {
+    return (RC.sources || {}).purchaseInvoices || [];
+}
+
+function rcOpenInvoicePicker(hiddenId) {
+    const modalEl = document.getElementById('rcInvoicePickerModal');
+    if (!modalEl) return;
+
+    rcLoadSources().then(() => {
+        RC.invPickerTargetId = hiddenId;
+        RC.invPickerIsOpen = true;
+
+        const search = document.getElementById('rcInvPickerSearch');
+        if (search) search.value = '';
+
+        rcRenderInvoicePickerList();
+        bootstrap.Modal.getOrCreateInstance(modalEl).show();
+    });
+}
+
+function rcRenderInvoicePickerList() {
+    const body = document.getElementById('rcInvPickerBody');
+    const empty = document.getElementById('rcInvPickerEmpty');
+    if (!body) return;
+
+    const search = (document.getElementById('rcInvPickerSearch')?.value ?? '')
+        .trim()
+        .toLowerCase();
+
+    let rows = rcInvoicePickerItems();
+
+    if (search !== '') {
+        rows = rows.filter((inv) =>
+            String(inv.text ?? '').toLowerCase().includes(search)
+        );
+    }
+
+    const fragment = document.createDocumentFragment();
+    let visibleCount = 0;
+
+    rows.slice(0, RC_PICKER_MAX_RENDER).forEach((inv) => {
+        const codeCell = rcEl('td', {
+            className: 'rc-picker-code',
+            text: inv.id ?? '—',
+        });
+        const nameCell = rcEl('td', {
+            className: 'rc-picker-name',
+            text: inv.text ?? '—',
+        });
+        const tr = rcEl('tr', { children: [codeCell, nameCell] });
+        tr.addEventListener('click', () => rcSelectInvoiceRow(inv));
+        fragment.appendChild(tr);
+        visibleCount++;
+    });
+
+    if (rows.length > RC_PICKER_MAX_RENDER) {
+        const hint = rcEl('td', {
+            className: 'text-center text-muted py-2 small',
+            text: `يُعرض ${RC_PICKER_MAX_RENDER} من ${rows.length} — اكتب للبحث`,
+        });
+        hint.setAttribute('colspan', '2');
+        fragment.appendChild(rcEl('tr', { children: [hint] }));
+    }
+
+    body.replaceChildren(fragment);
+    if (empty) empty.style.display = visibleCount === 0 ? '' : 'none';
+}
+
+function rcSelectInvoiceRow(inv) {
+    const hiddenId = RC.invPickerTargetId;
+    if (!hiddenId) return;
+
+    const hidden = document.getElementById(hiddenId);
+    const text = document.getElementById(`${hiddenId}-text`);
+
+    if (hidden) hidden.value = inv.id ?? '';
+    if (text) text.value = inv.text ?? (inv.id ?? '');
+
+    RC.invPickerIsOpen = false;
+    rcUnlockFilters();
+
+    const modalEl = document.getElementById('rcInvoicePickerModal');
+    if (modalEl) bootstrap.Modal.getInstance(modalEl)?.hide();
+
+    setTimeout(() => {
+        const textInput = document.getElementById(`${hiddenId}-text`);
+        if (textInput) textInput.focus();
+    }, 50);
+}
+
+function rcCancelInvoicePicker(hiddenId) {
+    if (!hiddenId) return;
+
+    const hidden = document.getElementById(hiddenId);
+    const text = document.getElementById(`${hiddenId}-text`);
+
+    if (hidden) hidden.value = '';
+    if (text) text.value = '';
+
+    RC.invPickerIsOpen = false;
+    rcUnlockFilters();
 }
 
 /* ════════════════════════════════════════════════════════

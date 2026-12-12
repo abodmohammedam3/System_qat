@@ -14,8 +14,10 @@ use App\Models\Supplier;
 use App\Reports\ReportEngine;
 use App\Reports\ReportRegistry;
 use App\Services\ChartAccountScope;
+use App\Services\ReportViewResolver;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
 
@@ -48,24 +50,24 @@ class ReportCenterController extends Controller
 
         foreach (ReportRegistry::all() as $item) {
             $definitions[] = [
-                'key'         => $item->key(),
-                'title'       => $item->title(),
+                'key' => $item->key(),
+                'title' => $item->title(),
                 'description' => $item->description(),
-                'icon'        => $item->icon(),
-                'category'    => $item->category(),
-                'filters'     => $item->filters(),
-                'columns'     => $item->columns(),
+                'icon' => $item->icon(),
+                'category' => $item->category(),
+                'filters' => $item->filters(),
+                'columns' => $item->columns(),
             ];
         }
 
         return view('reports.center', [
             'definitions' => $definitions,
-            'activeKey'   => $report->key(),
-            'urls'        => [
-                'data'     => url('/reports/data'),
-                'print'    => url('/reports/print'),
-                'export'   => url('/reports/export'),
-                'sources'  => route('reports.sources'),
+            'activeKey' => $report->key(),
+            'urls' => [
+                'data' => url('/reports/data'),
+                'print' => url('/reports/print'),
+                'export' => url('/reports/export'),
+                'sources' => route('reports.sources'),
                 'accounts' => route('reports.accounts'),
             ],
         ]);
@@ -81,11 +83,11 @@ class ReportCenterController extends Controller
 
         foreach (ReportRegistry::all() as $report) {
             $definitions[] = [
-                'key'         => $report->key(),
-                'title'       => $report->title(),
+                'key' => $report->key(),
+                'title' => $report->title(),
                 'description' => $report->description(),
-                'icon'        => $report->icon(),
-                'category'    => $report->category(),
+                'icon' => $report->icon(),
+                'category' => $report->category(),
             ];
         }
 
@@ -102,7 +104,8 @@ class ReportCenterController extends Controller
         // لتفادي تنفيذ 4 استعلامات في كل فتح للشاشة.
         // v3: إزالة تكرار "الكل" من voucherTypes (الواجهة تضيفه كخيار افتراضي بقيمة فارغة)
         // v4: إضافة مصدر العملاء (فلتر العميل في ملخص التوزيع)
-        $sources = Cache::remember('reports.sources.v4', 3600, function () {
+        // v5: إضافة مصدر فواتير الشراء (نافذة اختيار الفاتورة في ملخص التوزيع)
+        $sources = Cache::remember('reports.sources.v5', 3600, function () {
 
             $accounts = CharAccount::query()
                 ->where('isPostable', 1)
@@ -119,6 +122,18 @@ class ReportCenterController extends Controller
                 ->orderBy('CustomersName2')
                 ->get(['CustomersID', 'CustomersName2']);
 
+            // فواتير الشراء الموجودة فقط (آخر 500) — للنافذة المنبثقة في ملخص التوزيع
+            // invoice_number فريد في الجدول فالقيمة تعمل معرّفاً آمناً للفلتر.
+            $purchaseInvoices = PurchaseInvoice::query()
+                ->leftJoin('characcount', 'characcount.accountID', '=', 'purchase_invoices.account_id')
+                ->orderByDesc('purchase_invoice_id')
+                ->limit(500)
+                ->get([
+                    'purchase_invoices.invoice_number',
+                    'purchase_invoices.invoice_date',
+                    'characcount.accName',
+                ]);
+
             $coins = Coin::query()
                 ->orderBy('coinsID')
                 ->get(['coinsID', 'coinsName', 'coinsCode']);
@@ -131,23 +146,31 @@ class ReportCenterController extends Controller
                 ->pluck('docType');
 
             return [
-                'accounts'     => $accounts->map(fn ($a) => [
-                    'id'   => $a->accountID,
-                    'text' => trim($a->accCode . ' - ' . $a->accName),
+                'accounts' => $accounts->map(fn ($a) => [
+                    'id' => $a->accountID,
+                    'text' => trim($a->accCode.' - '.$a->accName),
                 ])->values()->all(),
-                'items'        => $items->map(fn ($i) => [
-                    'id'   => $i->itemID,
+                'items' => $items->map(fn ($i) => [
+                    'id' => $i->itemID,
                     'text' => $i->itemName2,
                 ])->values()->all(),
-                'coins'        => $coins->map(fn ($c) => [
-                    'id'   => $c->coinsID,
+                'coins' => $coins->map(fn ($c) => [
+                    'id' => $c->coinsID,
                     'text' => $c->coinsName,
                 ])->values()->all(),
-                'customers'    => $customers->map(fn ($c) => [
-                    'id'   => $c->CustomersID,
+                'customers' => $customers->map(fn ($c) => [
+                    'id' => $c->CustomersID,
                     'text' => $c->CustomersName2,
                 ])->values()->all(),
-                'docTypes'     => $docTypes->values()->all(),
+                'purchaseInvoices' => $purchaseInvoices->map(fn ($i) => [
+                    'id' => $i->invoice_number,
+                    'text' => trim(
+                        ($i->invoice_number ?? '')
+                        .($i->accName ? ' — '.$i->accName : '')
+                        .($i->invoice_date ? ' ('.Carbon::parse($i->invoice_date)->format('Y-m-d').')' : '')
+                    ),
+                ])->values()->all(),
+                'docTypes' => $docTypes->values()->all(),
                 // "الكل" لا يُدرج هنا — الواجهة تضيفه تلقائياً كخيار أول بقيمة فارغة
                 // (قيمة فارغة = بلا فلتر = كل السندات)
                 'voucherTypes' => [
@@ -191,7 +214,7 @@ class ReportCenterController extends Controller
     {
         $allowed = ['customers', 'suppliers', 'items'];
 
-        if (!in_array($type, $allowed, true)) {
+        if (! in_array($type, $allowed, true)) {
             return $this->fail('نوع البحث غير مدعوم', 404);
         }
 
@@ -201,7 +224,7 @@ class ReportCenterController extends Controller
             return $this->ok(['items' => []]);
         }
 
-        $pattern = '%' . str_replace(['\\', '%', '_'], ['\\\\', '\\%', '\\_'], $q) . '%';
+        $pattern = '%'.str_replace(['\\', '%', '_'], ['\\\\', '\\%', '\\_'], $q).'%';
 
         $rows = match ($type) {
             'customers' => Customer::query()
@@ -210,7 +233,7 @@ class ReportCenterController extends Controller
                 ->limit(20)
                 ->get()
                 ->map(fn ($c) => [
-                    'id'   => (int) $c->accountID,
+                    'id' => (int) $c->accountID,
                     'text' => (string) $c->CustomersName2,
                 ]),
             'suppliers' => Supplier::query()
@@ -219,7 +242,7 @@ class ReportCenterController extends Controller
                 ->limit(20)
                 ->get()
                 ->map(fn ($s) => [
-                    'id'   => (int) $s->accountID,
+                    'id' => (int) $s->accountID,
                     'text' => (string) $s->supName,
                 ]),
             default => Item::query()
@@ -227,7 +250,7 @@ class ReportCenterController extends Controller
                 ->limit(20)
                 ->get()
                 ->map(fn ($i) => [
-                    'id'   => (int) $i->itemID,
+                    'id' => (int) $i->itemID,
                     'text' => (string) $i->itemName2,
                 ]),
         };
@@ -252,20 +275,20 @@ class ReportCenterController extends Controller
     {
         $eligible = ChartAccountScope::eligible()->map(fn ($a) => [
             'accountID' => $a['accountID'],
-            'accCode'   => $a['accCode'],
-            'accName'   => $a['accName'],
-            'parent'    => $a['accParent'],
-            'system_key'=> $a['system_key'],
+            'accCode' => $a['accCode'],
+            'accName' => $a['accName'],
+            'parent' => $a['accParent'],
+            'system_key' => $a['system_key'],
         ])->values();
 
         $tree = CharAccount::query()
             ->orderBy('accCode')
             ->get(['accountID', 'accParent', 'accCode', 'accName', 'isPostable', 'system_key'])
             ->map(fn ($a) => [
-                'accountID'  => (int) $a->accountID,
-                'accParent'  => $a->accParent !== null ? (int) $a->accParent : null,
-                'accCode'    => (string) $a->accCode,
-                'accName'    => (string) $a->accName,
+                'accountID' => (int) $a->accountID,
+                'accParent' => $a->accParent !== null ? (int) $a->accParent : null,
+                'accCode' => (string) $a->accCode,
+                'accName' => (string) $a->accName,
                 'isPostable' => (int) $a->isPostable,
                 'system_key' => $a->system_key,
             ])
@@ -287,20 +310,23 @@ class ReportCenterController extends Controller
                     break;
                 }
                 $pid = is_array($current) ? ($current['accParent'] ?? null) : ($current->accParent ?? null);
-                if (!$pid) break;
+                if (! $pid) {
+                    break;
+                }
                 $current = $treeById->get($pid);
                 $hops++;
             }
 
             $a['restrict_group'] = $group;
+
             return $a;
         })->values();
 
         return $this->ok([
-            'parents'   => ChartAccountScope::parents(),
-            'eligible'  => $eligible,
-            'accounts'  => $eligible,
-            'tree'      => $tree,
+            'parents' => ChartAccountScope::parents(),
+            'eligible' => $eligible,
+            'accounts' => $eligible,
+            'tree' => $tree,
             'cached_at' => now()->toIso8601String(),
         ]);
     }
@@ -311,7 +337,7 @@ class ReportCenterController extends Controller
 
     public function data(Request $request, string $key): JsonResponse
     {
-        if (!ReportRegistry::has($key)) {
+        if (! ReportRegistry::has($key)) {
             return $this->fail('التقرير غير موجود', 404);
         }
 
@@ -336,7 +362,7 @@ class ReportCenterController extends Controller
 
     public function print(Request $request, string $key)
     {
-        if (!ReportRegistry::has($key)) {
+        if (! ReportRegistry::has($key)) {
             abort(404);
         }
 
@@ -349,7 +375,7 @@ class ReportCenterController extends Controller
         }
         $report = ReportRegistry::get($key);
 
-        $resolved = app(\App\Services\ReportViewResolver::class)->for($report, $result['meta']);
+        $resolved = app(ReportViewResolver::class)->for($report, $result['meta']);
 
         if ($resolved['mode'] === 'multi') {
             $rowsByAcc = collect($result['rows'])->groupBy('_account_id');
@@ -361,21 +387,21 @@ class ReportCenterController extends Controller
             }
 
             return view('reports.multi-statement', [
-                'report'   => $report,
-                'columns'  => $result['columns'],
+                'report' => $report,
+                'columns' => $result['columns'],
                 'accounts' => $accounts,
-                'meta'     => $result['meta'],
-                'filters'  => $request->query->all(),
-                'totals'   => $result['totals'],
+                'meta' => $result['meta'],
+                'filters' => $request->query->all(),
+                'totals' => $result['totals'],
             ]);
         }
 
         return view('reports.print', [
-            'report'  => $report,
-            'rows'    => $result['rows'],
-            'totals'  => $result['totals'],
+            'report' => $report,
+            'rows' => $result['rows'],
+            'totals' => $result['totals'],
             'columns' => $result['columns'],
-            'meta'    => $result['meta'],
+            'meta' => $result['meta'],
             'filters' => $request->query->all(),
         ]);
     }
@@ -386,7 +412,7 @@ class ReportCenterController extends Controller
 
     public function export(Request $request, string $key)
     {
-        if (!ReportRegistry::has($key)) {
+        if (! ReportRegistry::has($key)) {
             abort(404);
         }
 
@@ -399,14 +425,14 @@ class ReportCenterController extends Controller
         }
         $report = ReportRegistry::get($key);
 
-        $filename = $report->key() . '-' . now()->format('Y-m-d') . '.csv';
+        $filename = $report->key().'-'.now()->format('Y-m-d').'.csv';
 
         return response()->streamDownload(function () use ($result) {
             $out = fopen('php://output', 'w');
 
             // مكافحة حقن CSV: خلية نصية تبدأ برمز تنفيذ محتمل (=+-@ tab CR)
             // تُسبَق بعلامة اقتباس حتى تتعامل معها Excel كنص
-            $safe = fn ($v) => is_string($v) && preg_match('/^[=+\-@\t\r]/u', $v) ? "'" . $v : $v;
+            $safe = fn ($v) => is_string($v) && preg_match('/^[=+\-@\t\r]/u', $v) ? "'".$v : $v;
 
             // BOM لعرض العربية بشكل صحيح في Excel
             fwrite($out, "\xEF\xBB\xBF");
@@ -424,7 +450,7 @@ class ReportCenterController extends Controller
             }
 
             // صف الإجماليات (footer=sum) وصف الختام (footer=last = آخر صف مرئي)
-            $hasFooter = !empty($result['totals'])
+            $hasFooter = ! empty($result['totals'])
                 || collect($result['columns'])->contains(fn ($c) => ($c['footer'] ?? '') === 'last');
 
             if ($hasFooter) {

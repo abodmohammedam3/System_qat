@@ -4,6 +4,7 @@ namespace App\Reports\Purchases;
 
 use App\Models\Accounting\Coin;
 use App\Reports\Contracts\Report;
+use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 
@@ -68,37 +69,43 @@ class DistributionSummaryReport implements Report
     {
         return [
             [
-                'key'    => 'item_id',
-                'label'  => 'الصنف',
-                'type'   => 'item',
+                'key' => 'item_id',
+                'label' => 'الصنف',
+                'type' => 'item',
                 'source' => 'items',
-                'col'    => 'col-md-3',
+                'col' => 'col-md-3',
             ],
             [
-                'key'    => 'customer_id',
-                'label'  => 'العميل',
-                'type'   => 'select',
-                'source' => 'customers',
-                'col'    => 'col-md-3',
+                // نافذة اختيار العملاء المنبثقة (picker الحسابات بتقييد customers) —
+                // القيمة المعادة accountID، والربط عبر customers.accountID.
+                'key' => 'customer_account',
+                'label' => 'العميل',
+                'type' => 'account',
+                'mode' => 'all',
+                'source' => 'accounts',
+                'restrict' => 'customers',
+                'placeholder' => 'اكتب أو اضغط Enter لاختيار العميل...',
+                'col' => 'col-md-3',
             ],
             [
-                'key'         => 'purchase_invoice',
-                'label'       => 'فاتورة الشراء',
-                'type'        => 'text',
-                'placeholder' => 'رقم الفاتورة (بحث جزئي)...',
-                'col'         => 'col-md-2',
+                // نافذة اختيار الفواتير المنبثقة (نوع invoice في الواجهة)
+                'key' => 'purchase_invoice',
+                'label' => 'فاتورة الشراء',
+                'type' => 'invoice',
+                'source' => 'purchaseInvoices',
+                'col' => 'col-md-2',
             ],
             [
-                'key'   => 'date_from',
+                'key' => 'date_from',
                 'label' => 'من تاريخ',
-                'type'  => 'date',
-                'col'   => 'col-md-2',
+                'type' => 'date',
+                'col' => 'col-md-2',
             ],
             [
-                'key'   => 'date_to',
+                'key' => 'date_to',
                 'label' => 'إلى تاريخ',
-                'type'  => 'date',
-                'col'   => 'col-md-2',
+                'type' => 'date',
+                'col' => 'col-md-2',
             ],
         ];
     }
@@ -124,8 +131,8 @@ class DistributionSummaryReport implements Report
     /**
      * شروط الفلاتر المشتركة (تاريخ/صنف/عميل/فاتورة) — تُطبق على كل الاستعلامات.
      *
-     * @param  \Illuminate\Database\Query\Builder $q
-     * @return \Illuminate\Database\Query\Builder
+     * @param  Builder  $q
+     * @return Builder
      */
     private function applyFilters($q, int $itemId, int $customerId, string $invoice, string $dateFrom, string $dateTo)
     {
@@ -133,20 +140,26 @@ class DistributionSummaryReport implements Report
             ->when($itemId > 0, fn ($qq) => $qq
                 ->join('inventory_movement_details as imd', 'imd.movement_detail_id', '=', 'dd.movement_detail_id')
                 ->where('imd.item_id', $itemId))
-            ->when($customerId > 0, fn ($qq) => $qq->where('dd.customer_id', $customerId))
-            ->when($invoice !== '', fn ($qq) => $qq->where('pi.invoice_number', 'like', '%' . $invoice . '%'))
+            // فلتر العميل: القيمة accountID من نافذة الاختيار → customers.accountID
+            ->when($customerId > 0, fn ($qq) => $qq
+                ->join('customers as c', 'c.CustomersID', '=', 'dd.customer_id')
+                ->where('c.accountID', $customerId))
+            // فلتر الفاتورة: القيمة invoice_number الكاملة من نافذة الاختيار
+            ->when($invoice !== '', fn ($qq) => $qq->where('pi.invoice_number', $invoice))
             ->when($dateFrom !== '', fn ($qq) => $qq->where('d.distribution_date', '>=', $dateFrom))
             ->when($dateTo !== '', fn ($qq) => $qq->where('d.distribution_date', '<=', $dateTo));
     }
 
     public function run(array $filters): array
     {
-        $page       = max(1, (int) ($filters['page'] ?? 1));
-        $itemId     = (int) ($filters['item_id'] ?? 0);
-        $customerId = (int) ($filters['customer_id'] ?? 0);
-        $invoice    = trim((string) ($filters['purchase_invoice'] ?? ''));
-        $dateFrom   = (string) ($filters['date_from'] ?? '');
-        $dateTo     = (string) ($filters['date_to'] ?? '');
+        $page = max(1, (int) ($filters['page'] ?? 1));
+        $itemId = (int) ($filters['item_id'] ?? 0);
+        // الفلتر الآن بحساب العميل (accountID من نافذة الاختيار) —
+        // التحويل لـ CustomersID يتم داخل applyFilters عبر جدول customers.
+        $customerId = (int) ($filters['customer_account'] ?? 0);
+        $invoice = trim((string) ($filters['purchase_invoice'] ?? ''));
+        $dateFrom = (string) ($filters['date_from'] ?? '');
+        $dateTo = (string) ($filters['date_to'] ?? '');
 
         $sarRate = $this->sarExchangeRate();
 
@@ -171,8 +184,8 @@ class DistributionSummaryReport implements Report
             ->selectRaw('COALESCE(dd.type_id, 0) as type_id')
             ->selectRaw('COALESCE(dd.unit_id, 0) as unit_id')
             ->selectRaw('COUNT(*) as lines_count')
-            ->selectRaw("COALESCE(SUM(CASE WHEN dd.quantity_base > 0 THEN dd.quantity_base ELSE dd.quantity END), 0) as qty_sum")
-            ->selectRaw("COALESCE(SUM(CASE WHEN dd.total > 0 THEN dd.total ELSE dd.quantity * dd.sale_price END), 0) as fc_sum")
+            ->selectRaw('COALESCE(SUM(CASE WHEN dd.quantity_base > 0 THEN dd.quantity_base ELSE dd.quantity END), 0) as qty_sum')
+            ->selectRaw('COALESCE(SUM(CASE WHEN dd.total > 0 THEN dd.total ELSE dd.quantity * dd.sale_price END), 0) as fc_sum')
             ->selectRaw('SUM(CASE WHEN dd.sales_invoice_id IS NOT NULL THEN 1 ELSE 0 END) as invoiced_lines');
 
         $totalCount = (int) (DB::query()
@@ -188,7 +201,7 @@ class DistributionSummaryReport implements Report
             ->selectRaw('COALESCE(SUM(invoiced_lines), 0) as invoiced')
             ->first();
 
-        $perPage = !empty($filters['_all'])
+        $perPage = ! empty($filters['_all'])
             ? max(1, min($totalCount ?: 1, (int) config('reports.export_max_rows', 50000)))
             : self::PER_PAGE;
         $lastPage = max(1, (int) ceil($totalCount / $perPage));
@@ -223,7 +236,7 @@ class DistributionSummaryReport implements Report
 
             $pageBaseSum += $baseSum;
 
-            $qtySum   = (float) $g->qty_sum;
+            $qtySum = (float) $g->qty_sum;
             $linesCnt = (int) $g->lines_count;
             $totalSar = $sarRate > 0 ? $baseSum / $sarRate : 0.0;
             $avgPrice = $qtySum > 0 ? $fcSum / $qtySum : 0.0;
@@ -238,40 +251,39 @@ class DistributionSummaryReport implements Report
             );
 
             $rows[] = [
-                'id'               => $groupDate . '-' . (int) $g->customer_id . '-' . ($g->invoice_number ?? '') . '-' . (int) $g->type_id . '-' . (int) $g->unit_id,
-                'date'             => Carbon::parse($groupDate)->format('Y-m-d'),
-                'customer_name'    => (string) ($customerNames[(int) $g->customer_id] ?? '—'),
+                'id' => $groupDate.'-'.(int) $g->customer_id.'-'.($g->invoice_number ?? '').'-'.(int) $g->type_id.'-'.(int) $g->unit_id,
+                'date' => Carbon::parse($groupDate)->format('Y-m-d'),
+                'customer_name' => (string) ($customerNames[(int) $g->customer_id] ?? '—'),
                 'purchase_invoice' => ($g->invoice_number ?? '') !== '' ? $g->invoice_number : '—',
-                'type_name'        => (string) ($g->type_name ?? '—'),
-                'unit_name'        => (string) ($g->unit_name ?? '—'),
-                'lines_count'      => $linesCnt,
-                'quantity'         => round($qtySum, 3),
-                'total_base'       => round($baseSum, 2),
-                'total_sar'        => round($totalSar, 2),
-                'weight_kg'        => $kg !== null ? round($kg, 3) : null,
-                'invoiced_lines'   => (int) $g->invoiced_lines,
-                'avg_price'        => round($avgPrice, 4),
+                'type_name' => (string) ($g->type_name ?? '—'),
+                'unit_name' => (string) ($g->unit_name ?? '—'),
+                'lines_count' => $linesCnt,
+                'quantity' => round($qtySum, 3),
+                'total_base' => round($baseSum, 2),
+                'total_sar' => round($totalSar, 2),
+                'weight_kg' => $kg !== null ? round($kg, 3) : null,
+                'invoiced_lines' => (int) $g->invoiced_lines,
+                'avg_price' => round($avgPrice, 4),
             ];
         }
 
         return [
-            'rows'   => $rows,
+            'rows' => $rows,
             'totals' => [
                 'lines_count' => (int) ($grand->total_lines ?? 0),
-                'total_base'  => round($pageBaseSum, 2),
-                'total_sar'   => round($sarRate > 0 ? $pageBaseSum / $sarRate : 0.0, 2),
-                // الكمية/الوزن لا تُجمع عبر وحدات مختلفة (حبة/كيلو/جرام) —
-                // جمعها في صف واحد معناً مخالف، فالوحدة ظاهرة في عمودها.
-                'quantity'    => null,
-                'weight_kg'   => null,
+                'total_base' => round($pageBaseSum, 2),
+                'total_sar' => round($sarRate > 0 ? $pageBaseSum / $sarRate : 0.0, 2),
+                // ملاحظة: الكمية/الوزن عمداً ليست في totals — لا يصح جمع
+                // وحدات مختلفة (حبة/كيلو/جرام) في رقم واحد، والوحدة ظاهرة
+                // في عمودها بكل صف (وقيم null تظهر 0.00 في شرائح KPI).
             ],
-            'meta'   => [
+            'meta' => [
                 'sar_rate' => $sarRate,
                 'pagination' => [
                     'current_page' => $page,
-                    'last_page'    => $lastPage,
-                    'per_page'     => $perPage,
-                    'total'        => $totalCount,
+                    'last_page' => $lastPage,
+                    'per_page' => $perPage,
+                    'total' => $totalCount,
                 ],
             ],
         ];
@@ -336,7 +348,7 @@ class DistributionSummaryReport implements Report
         $q = $this->groupIdentity($q, $date, $customerId, $invoice, $typeId, $unitId);
 
         $rows = $q
-            ->selectRaw("CASE WHEN dd.total > 0 THEN dd.total ELSE dd.quantity * dd.sale_price END as line_fc")
+            ->selectRaw('CASE WHEN dd.total > 0 THEN dd.total ELSE dd.quantity * dd.sale_price END as line_fc')
             ->selectRaw('COALESCE(pi.exchange_rate, 1) as rate')
             ->get();
 
@@ -397,12 +409,13 @@ class DistributionSummaryReport implements Report
 
         foreach ($rows as $r) {
             $batchQty = (float) $r->batch_qty;
-            $distQty  = (float) $r->dist_qty;
+            $distQty = (float) $r->dist_qty;
 
             $batchKg = $this->resolveBatchKg((int) $r->movement_detail_id, (string) ($r->batch_unit ?? ''));
 
             if ($batchKg === null) {
                 $hasUnknown = true;
+
                 continue;
             }
 
@@ -441,11 +454,11 @@ class DistributionSummaryReport implements Report
             ->leftJoin('units as cu', 'cu.UnitID', '=', 'inventory_movement_details.unit_id')
             ->where('inventory_movement_details.movement_detail_id', $movementDetailId)
             ->select('inventory_movement_details.quantity as qty',
-                     'inventory_movement_details.lot_source_detail_id as src_id',
-                     'cu.UnitName as unit')
+                'inventory_movement_details.lot_source_detail_id as src_id',
+                'cu.UnitName as unit')
             ->first();
 
-        if (!$current || (int) ($current->src_id ?? 0) <= 0) {
+        if (! $current || (int) ($current->src_id ?? 0) <= 0) {
             return null; // دفعة أصل غير وزنية أو سلسلة مكسورة
         }
 
