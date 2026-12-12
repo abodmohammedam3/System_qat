@@ -324,8 +324,9 @@ class BatchTrackingReviewTest extends TestCase
             $this->unitId
         );
 
-        // 15 داخل − 7 بيع − 2 توزيع + 2 مرتجع = 8
-        $this->assertEqualsWithDelta(8.0, $engine, 0.0001);
+        /* التوزيع حجز فقط (قرار معتمد): لا يخصم من الرصيد الفعلي.
+           15 داخل − 7 بيع + 2 مرتجع = 10 */
+        $this->assertEqualsWithDelta(10.0, $engine, 0.0001);
 
         $response = $this->getJson('/operation/movements/helpers/stock-balances')->assertOk();
         $rows = collect($response->json('data'));
@@ -337,10 +338,10 @@ class BatchTrackingReviewTest extends TestCase
             $this->assertGreaterThan(0, (float) $row['quantity'], 'صف رصيد بكمية غير موجبة');
         }
 
-        // دفعة الشراء الأولى: 10 − 7 بيع − 2 توزيع = 1
+        // دفعة الشراء الأولى: 10 − 7 بيع = 3 (الحجز 2 لا يخصم الرصيد)
         $firstRow = $rows->firstWhere('batch_id', $lotOne);
         $this->assertNotNull($firstRow, 'دفعة الشراء الأولى ظاهرة بمعرّفها');
-        $this->assertEqualsWithDelta(1.0, (float) $firstRow['quantity'], 0.0001);
+        $this->assertEqualsWithDelta(3.0, (float) $firstRow['quantity'], 0.0001);
 
         // دفعة الشراء الثانية كاملة = 5 (لم تُمس)
         $secondRow = $rows->firstWhere('batch_id', $lotTwo);
@@ -393,9 +394,9 @@ class BatchTrackingReviewTest extends TestCase
         $this->assertNotNull($generalLotOne);
         $this->assertNotNull($filteredLotOne);
 
-        // 10 − 7 بيع − 2 توزيع = 1 في العرضين (كان الفلتر يعرض 8 قبل الإصلاح)
-        $this->assertEqualsWithDelta(1.0, (float) $generalLotOne['quantity'], 0.0001);
-        $this->assertEqualsWithDelta(1.0, (float) $filteredLotOne['quantity'], 0.0001);
+        // 10 − 7 بيع = 3 في العرضين (الحجز لا يخصم الرصيد الفعلي)
+        $this->assertEqualsWithDelta(3.0, (float) $generalLotOne['quantity'], 0.0001);
+        $this->assertEqualsWithDelta(3.0, (float) $filteredLotOne['quantity'], 0.0001);
 
         // الفلتر يقتصر على دفعات الفاتورة المختارة فقط
         $this->assertCount(1, $filtered);
@@ -740,7 +741,7 @@ class BatchTrackingReviewTest extends TestCase
         return DB::table('units')->insertGetId([
             'UnitName'          => 'حبة فحص ' . uniqid(),
             'conversion_factor' => 1,
-            'unit_type'         => 'unit',
+            'unit_type'         => 'counting',
             'is_active'         => 1,
         ]);
     }

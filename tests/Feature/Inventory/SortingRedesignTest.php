@@ -494,12 +494,14 @@ class SortingRedesignTest extends TestCase
         app(InventoryService::class)->reverseSorting($sort['document_number']);
         app(InventoryService::class)->reverseSorting($sort['document_number']);
 
-        // إجمالي المخزون بالجرام بعد العكس = 5400 جرام
+        /* لم يحدث بيع في هذا السيناريو: عكس الفرز يعيد كل الوحدات الناتجة
+           (17 حبة = 6.8 كجم) إلى المصدر، فيعود الرصيد 7 كجم كما كان قبل
+           الفرز — ولا يتضاعف عند تكرار العكس. */
         $totalGrams = $this->available($this->kiloUnitId) * 1000 + $this->available($this->gramUnitId);
 
-        $this->assertEqualsWithDelta(5.4, $this->available($this->kiloUnitId), 1e-6);
+        $this->assertEqualsWithDelta(7.0, $this->available($this->kiloUnitId), 1e-6);
         $this->assertEqualsWithDelta(0, $this->available($this->pieceUnitId), 1e-9);
-        $this->assertEqualsWithDelta(5400, $totalGrams, 1e-6);
+        $this->assertEqualsWithDelta(7000, $totalGrams, 1e-6);
     }
 
     public function test_reverse_of_missing_document_returns_not_found(): void

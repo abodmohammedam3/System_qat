@@ -1215,6 +1215,7 @@ Route::prefix('operation/purchases/distribution')
         // سجل التتبع، عرض التوزيع، وحذف التوزيع
         Route::get('/{id}/logs', [PurchaseDistributionController::class, 'logs'])->name('logs')->where('id', '[0-9]+');
         Route::get('/{id}',      [PurchaseDistributionController::class, 'show'])->name('show')->where('id', '[0-9]+');
+        Route::post('/{id}/cancel', [PurchaseDistributionController::class, 'cancel'])->name('cancel')->where('id', '[0-9]+');
         Route::delete('/{id}',   [PurchaseDistributionController::class, 'destroy'])->name('destroy')->where('id', '[0-9]+');
     });
 

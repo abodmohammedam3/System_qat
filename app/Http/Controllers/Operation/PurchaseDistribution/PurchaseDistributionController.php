@@ -363,29 +363,25 @@ class PurchaseDistributionController extends Controller
                     $requestedBase[$mdId] = ($requestedBase[$mdId] ?? 0.0) + (float) $conv['quantity_base'];
                 }
 
-                $sortedOutQty = DB::table('inventory_movement_details as imd')
-                    ->join('inventory_movements as im', 'im.movement_id', '=', 'imd.movement_id')
-                    ->whereIn('imd.lot_source_detail_id', array_keys($requested))
-                    ->where('im.movement_type', InventoryMovement::TYPE_SORTING_OUT)
-                    ->select('imd.lot_source_detail_id', DB::raw('SUM(imd.quantity) as total'))
-                    ->groupBy('imd.lot_source_detail_id')
-                    ->pluck('total', 'lot_source_detail_id')
-                    ->toArray();
+                /* F-3: المتاح للحجز = الرصيد الفعلي بعد كل الحركات
+                   (بيع/فرز/مرتجع شراء — يُحسب عبر batchRemainingMap)
+                   − الحجوزات النشطة لتوزيعات أخرى.
+                   لا يُخصم صف التوزيع نفسه مرتين: هذه الشاشة لا تُنشئ حركة. */
+                $actualRemaining = $this->actualRemainingByBatch(array_keys($requested));
 
-                $query = DistributionDetail::query()
+                $reservedQuery = DistributionDetail::query()
                     ->select('movement_detail_id', DB::raw('SUM(quantity_base) as total'))
                     ->whereIn('movement_detail_id', array_keys($requested))
-                    ->whereHas('distribution')
+                    ->whereNull('sales_invoice_id')
+                    ->whereNull('invoiced_at')
+                    ->whereHas('distribution', fn ($q) => $q->where('status', '!=', Distribution::STATUS_CANCELLED))
                     ->lockForUpdate();
 
                 if ($existing) {
-                    $query->where('distribution_id', '!=', $existing->getKey());
+                    $reservedQuery->where('distribution_id', '!=', $existing->getKey());
                 }
-                $alreadyDistributed = $query->groupBy('movement_detail_id')->pluck('total', 'movement_detail_id');
 
-                $existingInvoicedDetails = $existing
-                    ? $existing->details()->whereNotNull('sales_invoice_id')->get()
-                    : collect();
+                $reservedByBatch = $reservedQuery->groupBy('movement_detail_id')->pluck('total', 'movement_detail_id');
 
                 foreach ($requestedBase as $mdId => $qtyBaseTotal) {
                     $source = $movementDetails->get($mdId);
@@ -395,12 +391,11 @@ class PurchaseDistributionController extends Controller
                         ]);
                     }
 
-                    $invoicedInThis = (float) $existingInvoicedDetails->where('movement_detail_id', $mdId)->sum('quantity_base');
-
-                    $available = (float) $source->quantity
-                        - (float) ($alreadyDistributed[$mdId] ?? 0)
-                        - (float) ($sortedOutQty[$mdId] ?? 0)
-                        - $invoicedInThis;
+                    $available = max(
+                        0.0,
+                        (float) ($actualRemaining[$mdId] ?? 0.0)
+                            - (float) ($reservedByBatch[$mdId] ?? 0.0)
+                    );
 
                     if ($qtyBaseTotal > $available + 0.000001) {
                         $itemName = $source->item?->itemName2 ?? 'الصنف';
@@ -612,83 +607,24 @@ class PurchaseDistributionController extends Controller
     }
 
     // ============================================================
-    // حركة التوزيع الفعلية (الخصم من المخزن)
+    // التوزيع حجز مخزون فقط (F-2)
     // ============================================================
+    /**
+     * شاشة التوزيع تحجز كمية ولا تنقل الملكية ولا تخصم المخزون:
+     *  - لا حركة خروج مخزون عند الحفظ.
+     *  - لا قيد محاسبي، ولا إيراد، ولا COGS.
+     *  - الرصيد الفعلي لا يتغير، والمتاح للحجز/البيع هو ما ينخفض.
+     *
+     * تُحذف فقط حركة "توزيع" قديمة (من إصدار سابق) لهذا التوزيع غير
+     * المفوتر، لأن الخصم صار يحدث مرة واحدة عند البيع الفعلي.
+     */
     protected function syncDistributionMovement(Distribution $distribution): void
     {
-        $distId = (int) $distribution->getKey();
-        $this->deleteDistributionMovement($distId);
-
-        $details = DistributionDetail::query()
-            ->where('distribution_id', $distId)
-            ->with('movementDetail')
-            ->get();
-
-        if ($details->isEmpty()) {
+        if ($distribution->status === Distribution::STATUS_INVOICED) {
             return;
         }
 
-        $lastMovement = InventoryMovement::query()
-            ->lockForUpdate()
-            ->orderByDesc('movement_id')
-            ->first();
-        $nextNumber = $lastMovement ? ((int) $lastMovement->display_id + 1) : 1;
-
-        $warehouseId = $details->first()?->movementDetail?->warehouse_id;
-        if (! $warehouseId) {
-            throw ValidationException::withMessages([
-                'details' => 'لا يمكن إنشاء حركة التوزيع: الصفوف بلا مخزن.',
-            ]);
-        }
-
-        $movement = InventoryMovement::create([
-            'display_id'      => (string) $nextNumber,
-            'movement_type'   => InventoryMovement::TYPE_DISTRIBUTION,
-            'direction'       => InventoryMovement::directionForType(InventoryMovement::TYPE_DISTRIBUTION),
-            'movement_date'   => optional($distribution->distribution_date)->format('Y-m-d') ?? now()->toDateString(),
-            'document_number' => $distribution->code,
-            'warehouse_id'    => (int) $warehouseId,
-            'statement'       => 'خصم توزيع أصناف — توزيع رقم ' . $distribution->code,
-            'source_type'     => InventoryMovement::SOURCE_DISTRIBUTION,
-            'source_id'       => $distId,
-            'total'           => 0,
-        ]);
-
-        $movementTotal = 0.0;
-
-        foreach ($details as $d) {
-            $md = $d->movementDetail;
-
-            if (! $md) {
-                throw ValidationException::withMessages([
-                    'details' => "صف التوزيع رقم {$d->getKey()} غير مرتبط بحركة مخزون صحيحة.",
-                ]);
-            }
-
-            $qtyBase   = (float) $d->quantity_base > 0 ? (float) $d->quantity_base : (float) $d->quantity;
-            $unitCost  = (float) ($md->unit_cost ?? 0);
-            $lineTotal = round($qtyBase * $unitCost, 6);
-
-            InventoryMovementDetail::create([
-                'movement_id'          => $movement->movement_id,
-                'item_id'              => $md->item_id,
-                'type_id'              => $md->type_id,
-                'unit_id'              => $md->unit_id,
-                'code'                 => $md->code,
-                'warehouse_id'         => $md->warehouse_id,
-                'supplier_account_id'  => $md->supplier_account_id,
-                'lot_source_detail_id' => $md->movement_detail_id,
-                'quantity'             => $qtyBase,
-                'unit_cost'            => $unitCost,
-                'sale_price'           => $d->sale_price,
-                'total'                => $lineTotal,
-            ]);
-
-            $movementTotal += $lineTotal;
-        }
-
-        $movement->total = $movementTotal;
-        $movement->save();
+        $this->deleteDistributionMovement((int) $distribution->getKey());
     }
 
     protected function deleteDistributionMovement(int $distributionId): void
@@ -702,6 +638,58 @@ class PurchaseDistributionController extends Controller
             $movement->details()->delete();
             $movement->delete();
         }
+    }
+
+    /**
+     * الرصيد الفعلي المتبقي لكل دفعة (بدون خصم الحجوزات).
+     *
+     * يعتمد على المعادلة الموحّدة في InventoryService::batchRemainingMap:
+     * كل الصادر المرتبط بالدفعة (بيع/فرز/مرتجع) + الصادر التاريخي غير
+     * المرتبط موزّعاً FIFO في الذاكرة.
+     *
+     * @param  array<int, int|string>  $mdIds
+     * @return array<int, float>
+     */
+    protected function actualRemainingByBatch(array $mdIds): array
+    {
+        $mdIds = array_values(array_unique(array_map('intval', $mdIds)));
+
+        if (empty($mdIds)) {
+            return [];
+        }
+
+        $rows = InventoryMovementDetail::query()
+            ->whereIn('movement_detail_id', $mdIds)
+            ->get(['movement_detail_id', 'item_id', 'warehouse_id', 'unit_id', 'supplier_account_id']);
+
+        $inventory = app(\App\Services\Inventory\InventoryService::class);
+        $groups = [];
+
+        foreach ($rows as $row) {
+            $key = $row->item_id . '|' . $row->warehouse_id . '|'
+                . ($row->unit_id ?? 'null') . '|' . ($row->supplier_account_id ?? 'null');
+
+            $groups[$key] = [
+                'item_id'             => (int) $row->item_id,
+                'warehouse_id'        => (int) $row->warehouse_id,
+                'unit_id'             => $row->unit_id !== null ? (int) $row->unit_id : null,
+                'supplier_account_id' => $row->supplier_account_id !== null ? (int) $row->supplier_account_id : null,
+            ];
+        }
+
+        $result = [];
+
+        foreach ($groups as $group) {
+            $result += $inventory->batchRemainingMap(
+                $group['item_id'],
+                $group['warehouse_id'],
+                $group['unit_id'],
+                $group['supplier_account_id'],
+                true
+            );
+        }
+
+        return $result;
     }
 
     /**
@@ -906,6 +894,57 @@ class PurchaseDistributionController extends Controller
                 'message' => 'تعذر حذف التوزيع: ' . $e->getMessage(),
             ], 500);
         }
+    }
+
+    /**
+     * إلغاء الحجز (F-2) — لا حركة مخزون ولا قيد محاسبي:
+     *  - تُغيّر الحالة إلى cancelled فتُحرَّر الكمية المحجوزة.
+     *  - الصفوف تبقى للسجل، ولا تُحذف.
+     *  - لا يمكن إلغاء الحجز مرتين (الحالة هي الحارس داخل قفل الصف).
+     *  - لا يُلغى حجز بدأت فواتيره.
+     */
+    public function cancel(int $id)
+    {
+        $dist = Distribution::findOrFail($id);
+
+        if ($dist->status === Distribution::STATUS_CANCELLED) {
+            return response()->json([
+                'success' => false,
+                'message' => 'هذا الحجز ملغى مسبقاً.',
+            ], 422);
+        }
+
+        if ($dist->status === Distribution::STATUS_INVOICED
+            || $dist->details()->whereNotNull('sales_invoice_id')->exists()) {
+            return response()->json([
+                'success' => false,
+                'message' => 'لا يمكن إلغاء حجز صدرت له فواتير بيع. ألغِ الفواتير أولاً.',
+            ], 422);
+        }
+
+        return DB::transaction(function () use ($id) {
+            $locked = Distribution::lockForUpdate()->findOrFail($id);
+
+            if ($locked->status === Distribution::STATUS_CANCELLED) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'هذا الحجز ملغى مسبقاً.',
+                ], 422);
+            }
+
+            $locked->update(['status' => Distribution::STATUS_CANCELLED]);
+
+            $locked->log(
+                'cancelled',
+                "تم إلغاء الحجز {$locked->code} — أُفرجت الكمية المحجوزة",
+                ['released' => true]
+            );
+
+            return response()->json([
+                'success' => true,
+                'message' => 'تم إلغاء الحجز وتحرير الكمية المحجوزة.',
+            ]);
+        });
     }
 
     // ============================================================
@@ -1422,7 +1461,9 @@ class PurchaseDistributionController extends Controller
         $otherDistByMd = DistributionDetail::query()
             ->where('distribution_id', '!=', $distributionId)
             ->whereIn('movement_detail_id', $involvedMdIds)
-            ->whereHas('distribution')
+            ->whereNull('sales_invoice_id')
+            ->whereNull('invoiced_at')
+            ->whereHas('distribution', fn ($q) => $q->where('status', '!=', Distribution::STATUS_CANCELLED))
             ->select('movement_detail_id', DB::raw("SUM({$baseExpr}) as total"))
             ->groupBy('movement_detail_id')
             ->pluck('total', 'movement_detail_id')
@@ -1474,16 +1515,18 @@ class PurchaseDistributionController extends Controller
             ->get()
             ->keyBy('movement_detail_id');
 
+        $actualRemaining = $this->actualRemainingByBatch($involvedMdIds);
+
         foreach ($newInThisDistByMd as $mdId => $newQtyInDist) {
             $md = $movementDetails->get($mdId);
             if (! $md) {
                 continue;
             }
 
-            $batchQty       = (float) $md->quantity;
+            /* F-3: الرصيد الفعلي المتبقي (بعد البيع/الفرز/المرتجع) − الحجوزات النشطة */
+            $batchQty       = (float) ($actualRemaining[$mdId] ?? 0.0);
             $otherDistQty   = (float) ($otherDistByMd[$mdId] ?? 0.0);
-            $sortedOutQty   = (float) ($sortedOutByMd[$mdId] ?? 0.0);
-            $maxAllowedDist = max(0.0, $batchQty - $otherDistQty - $sortedOutQty);
+            $maxAllowedDist = max(0.0, $batchQty - $otherDistQty);
 
             if ($newQtyInDist > $maxAllowedDist + 0.000001) {
                 $itemName = $md->item?->itemName2 ?? "الدفعة #{$mdId}";

@@ -6,6 +6,7 @@ use App\Models\Accounting\CharAccount;
 use App\Models\Inventory\InventoryMovement;
 use App\Models\Inventory\InventoryMovementDetail;
 use App\Models\Inventory\Stock;
+use App\Models\Purchases\Distribution;
 use App\Models\Purchases\DistributionDetail;
 use App\Models\Sales\SalesInvoice;
 use App\Models\Sales\SalesInvoiceDetail;
@@ -54,6 +55,12 @@ class SalesInvoiceService
     // =========================================================
     public function create(array $data): SalesInvoice
     {
+        /* F-4: قفل قاعدة بيانات على مجموعات (صنف/مخزن) قبل بداية المعاملة،
+           فنتظر عملية أخرى على نفس المجموعة (بيع/فرز/مرتجع) حتى تُثبَّت،
+           فلا يقرأ التحقق بيانات قديمة من REPEATABLE READ. */
+        $lockKeys = \App\Services\Inventory\InventoryLockService::groupKeys($data['details'] ?? []);
+
+        return \App\Services\Inventory\InventoryLockService::withLock($lockKeys, function () use ($data) {
         return $this->withWriteLock(function () use ($data) {
             return DB::transaction(function () use ($data) {
 
@@ -89,6 +96,7 @@ class SalesInvoiceService
 
                 return $invoice->fresh(['details', 'customerAccount']);
             });
+        });
         });
     }
 
@@ -338,7 +346,11 @@ public function update(int $id, array $data): SalesInvoice
         }
 
         try {
-            return $callback();
+            /* F-4: إعادة المحاولة عند Deadlock (1213) / Lock wait timeout (1205) —
+               المعاملة كلها تُعاد فلا تُترك بيانات ناقصة. */
+            return \App\Services\Inventory\InventoryLockService::retryOnDeadlock(
+                fn () => $callback()
+            );
         } catch (\Throwable $e) {
             Log::error('Sales invoice operation failed', [
                 'message' => $e->getMessage(),
@@ -469,6 +481,10 @@ public function update(int $id, array $data): SalesInvoice
             $outMap[$kAnyUnit] = ($outMap[$kAnyUnit] ?? 0.0) + (float) $r->qty;
         }
 
+        /* F-3: الحجز ليس حركة مخزون، لكنه يمنع التصرف بالكمية المحجوزة.
+           المتاح = الرصيد الفعلي (دخول − خروج حقيقي) − الحجوزات النشطة. */
+        $reservedMap = $this->activeReservationMap($pairs);
+
         $errors = [];
         foreach ($details as $i => $row) {
             $itemId      = $row['item_id'] ?? null;
@@ -480,7 +496,9 @@ public function update(int $id, array $data): SalesInvoice
             if (!$itemId || !$warehouseId || $qty <= 0) continue;
 
             $lookupKey = (int) $itemId . '|' . (int) $warehouseId . '|' . ($unitId !== null ? (int) $unitId : '*') . '|' . ($supplierId ?? 'null');
-            $available = ($inMap[$lookupKey] ?? 0.0) - ($outMap[$lookupKey] ?? 0.0);
+            $available = ($inMap[$lookupKey] ?? 0.0)
+                - ($outMap[$lookupKey] ?? 0.0)
+                - ($reservedMap[$lookupKey] ?? 0.0);
 
             if ($available < $qty) {
                 $errors["details.{$i}.quantity"] =
@@ -493,24 +511,75 @@ public function update(int $id, array $data): SalesInvoice
         }
     }
 
+    /**
+     * خريطة الحجوزات النشطة لكل مجموعة (صنف/مخزن/وحدة/مورد).
+     *
+     * الحجز النشط = صف توزيع غير مفوتر وتوزيعه غير ملغى. الكمية بوحدة
+     * الدفعة (quantity_base) لأنها الوحدة التي يُحسب بها الرصيد الفعلي.
+     *
+     * @param  array<string, array{0:int,1:int,2:?int,3:?int}>  $pairs
+     * @return array<string, float>
+     */
+    protected function activeReservationMap(array $pairs): array
+    {
+        $filters = [];
+        foreach ($pairs as $pair) {
+            $filters[] = ['item_id' => (int) $pair[0], 'warehouse_id' => (int) $pair[1]];
+        }
+
+        if (empty($filters)) {
+            return [];
+        }
+
+        $rows = DB::table('distribution_details as dd')
+            ->join('distributions as d', 'd.id', '=', 'dd.distribution_id')
+            ->join('inventory_movement_details as md', 'md.movement_detail_id', '=', 'dd.movement_detail_id')
+            ->whereNull('dd.sales_invoice_id')
+            ->whereNull('dd.invoiced_at')
+            ->where('d.status', '!=', Distribution::STATUS_CANCELLED)
+            ->where(function ($q) use ($filters) {
+                foreach ($filters as $f) {
+                    $q->orWhere(function ($sub) use ($f) {
+                        $sub->where('md.item_id', $f['item_id'])
+                            ->where('md.warehouse_id', $f['warehouse_id']);
+                    });
+                }
+            })
+            ->selectRaw('md.item_id, md.warehouse_id, md.unit_id, md.supplier_account_id, COALESCE(SUM(dd.quantity_base), 0) as qty')
+            ->groupBy('md.item_id', 'md.warehouse_id', 'md.unit_id', 'md.supplier_account_id')
+            ->get();
+
+        $map = [];
+        foreach ($rows as $r) {
+            $exact   = $r->item_id . '|' . $r->warehouse_id . '|' . ($r->unit_id ?? 'null') . '|' . ($r->supplier_account_id ?? 'null');
+            $anyUnit = $r->item_id . '|' . $r->warehouse_id . '|*|' . ($r->supplier_account_id ?? 'null');
+            $map[$exact]   = ($map[$exact] ?? 0.0) + (float) $r->qty;
+            $map[$anyUnit] = ($map[$anyUnit] ?? 0.0) + (float) $r->qty;
+        }
+
+        return $map;
+    }
+
     // =========================================================
     // INVENTORY MOVEMENT
-    // الفاتورة المرتبطة بصفوف توزيع → حركة "بيع توزيع" توثيقية
-    // (الخصم الفعلي تم عبر حركة "توزيع" عند حفظ التوزيع).
+    // التوزيع حجز مخزون فقط. عند إصدار فاتورة البيع تصبح حركة
+    // الخصم حركة بيع حقيقية واحدة (TYPE_SALE) من دفعة الحجز.
     // =========================================================
     public function syncInventoryMovement(SalesInvoice $invoice): void
     {
         $invoice->loadMissing('customerAccount');
         $this->deleteInventoryMovement($invoice);
 
-        $isFromDistribution = DistributionDetail::where(
-            'sales_invoice_id',
-            $invoice->sales_invoice_id
-        )->exists();
+        /* F-2: لا حركة عند الحجز. هنا (البيع الفعلي) يتم الخصم مرة واحدة
+           فقط، من الدفعة المحجوزة نفسها (هوية المصدر محفوظة). */
+        $reservations = DistributionDetail::query()
+            ->where('sales_invoice_id', $invoice->sales_invoice_id)
+            ->orderBy('id')
+            ->get()
+            ->values();
 
-        $movementType = $isFromDistribution
-            ? InventoryMovement::TYPE_SALE_DISTRIBUTION
-            : InventoryMovement::TYPE_SALE;
+        $isFromDistribution = $reservations->isNotEmpty();
+        $movementType = InventoryMovement::TYPE_SALE;
 
         // الرقم من العداد الذرّي المشترك (document_counters) — بديل نمط
         // قراءة آخر صف ثم ((int) display_id + 1) الذي كان يسبب Duplicate
@@ -593,6 +662,8 @@ public function update(int $id, array $data): SalesInvoice
             }
         }
 
+        $lineIndex = 0;
+
         foreach ($invoice->details as $detail) {
             $quantity  = (float) $detail->quantity;
             $unitCost  = (float) $detail->cost_price;
@@ -601,15 +672,44 @@ public function update(int $id, array $data): SalesInvoice
             $sKey = $detail->supplier_account_id !== null ? (int) $detail->supplier_account_id : '*';
             $lastPricing = $pricingMap["{$detail->item_id}|{$detail->warehouse_id}|{$uKey}|{$sKey}"]
                 ?? $pricingMap["{$detail->item_id}|{$detail->warehouse_id}|{$uKey}|*"]
-                ?? $pricingMap["{$detail->item_id}|{$detail->warehouse_id}|*|*"]
-                ?? ['sale_price' => 0, 'min_price' => 0, 'max_price' => 0];
+                ?? $pricingMap["{$detail->item_id}|{$detail->warehouse_id}|*|*"
+                ] ?? ['sale_price' => 0, 'min_price' => 0, 'max_price' => 0];
 
-            // البيع المباشر: كل جزء من الكمية يُربط بدفعة الدخول التي خرج منها
-            // (قد يمتد السطر الواحد على أكثر من دفعة). بيع التوزيع توثيقي
-            // ومرتبط أصلاً بدفعة الأصل عبر distribution_details.
-            $allocations = [['lot' => null, 'quantity' => $quantity]];
+            /* F-6: كل شريحة تأخذ تكلفة دفعة المصدر الفعلية، وتُستخدم نفس
+               التكلفة في حركة المخزون وفي COGS (لا آخر تكلفة للمورد). */
+            $lines = [];
 
-            if (!$isFromDistribution) {
+            if ($isFromDistribution) {
+                /* صف الفاتورة يقابل صف حجز واحدًا بنفس الترتيب (1:1 من شاشة
+                   التوزيع) — تبقى هوية المورد والفاتورة والدفعة محفوظة. */
+                $reservation = $reservations->get($lineIndex);
+
+                if (!$reservation) {
+                    throw new \RuntimeException(
+                        'تعذر مطابقة سطر الفاتورة بالحجز الأصلي — أعد إصدار الفاتورة من شاشة التوزيع.'
+                    );
+                }
+
+                $lotId = (int) $reservation->movement_detail_id;
+                $lot   = InventoryMovementDetail::find($lotId);
+
+                if (!$lot) {
+                    throw new \RuntimeException(
+                        'دفعة الحجز رقم ' . $lotId . ' لم تعد موجودة — لا يمكن إصدار الفاتورة.'
+                    );
+                }
+
+                $qtyBase = (float) $reservation->quantity_base > 0
+                    ? (float) $reservation->quantity_base
+                    : (float) $reservation->quantity;
+
+                $lines[] = [
+                    'lot'       => $lotId,
+                    'quantity'  => $qtyBase,
+                    'unit_id'   => $lot->unit_id,
+                    'unit_cost' => (float) $lot->unit_cost,
+                ];
+            } else {
                 $itemId       = (int) $detail->item_id;
                 $warehouseId  = (int) $detail->warehouse_id;
                 $unitId       = $detail->unit_id !== null ? (int) $detail->unit_id : null;
@@ -620,31 +720,56 @@ public function update(int $id, array $data): SalesInvoice
                     $lotPools[$poolKey] = $this->buildSaleLotPool($itemId, $warehouseId, $unitId, $supplierId);
                 }
 
+                $pool = $lotPools[$poolKey];
+                $costByLot = [];
+                foreach ($pool as $p) {
+                    $costByLot[(int) $p['id']] = (float) ($p['unit_cost'] ?? 0);
+                }
+
                 $allocations = $this->allocateFromLotPool($lotPools[$poolKey], $quantity);
+
+                foreach ($allocations as $allocation) {
+                    $lotCost = $allocation['lot'] !== null
+                        ? ($costByLot[(int) $allocation['lot']] ?? 0.0)
+                        : 0.0;
+
+                    $lines[] = [
+                        'lot'       => $allocation['lot'],
+                        'quantity'  => (float) $allocation['quantity'],
+                        'unit_id'   => $detail->unit_id,
+                        'unit_cost' => $lotCost > 0 ? $lotCost : $unitCost,
+                    ];
+                }
             }
 
-            foreach ($allocations as $allocation) {
-                $allocQuantity = (float) $allocation['quantity'];
+            foreach ($lines as $line) {
+                $allocQuantity = (float) $line['quantity'];
+
+                if ($allocQuantity <= 0.000001) {
+                    continue;
+                }
 
                 InventoryMovementDetail::create([
                     'movement_id'  => $movement->movement_id,
                     'item_id'      => $detail->item_id,
                     'type_id'      => $detail->type_id,
-                    'unit_id'      => $detail->unit_id,
+                    'unit_id'      => $line['unit_id'],
                     'code'         => $detail->code,
                     'warehouse_id' => $detail->warehouse_id,
                     'supplier_account_id' => $detail->supplier_account_id,
-                    'lot_source_detail_id' => $allocation['lot'],
+                    'lot_source_detail_id' => $line['lot'],
                     'quantity'     => $allocQuantity,
-                    'unit_cost'    => $unitCost,
+                    'unit_cost'    => $line['unit_cost'],
                     'min_price'    => $lastPricing['min_price'] > 0 ? $lastPricing['min_price'] : null,
                     'max_price'    => $lastPricing['max_price'] > 0 ? $lastPricing['max_price'] : null,
                     'sale_price'   => $detail->price,
-                    'total'        => $allocQuantity * $unitCost,
+                    'total'        => $allocQuantity * $line['unit_cost'],
                 ]);
 
-                $movementTotal += $allocQuantity * $unitCost;
+                $movementTotal += $allocQuantity * $line['unit_cost'];
             }
+
+            $lineIndex++;
         }
 
         $movement->total = $movementTotal;
@@ -687,6 +812,7 @@ public function update(int $id, array $data): SalesInvoice
             ->select([
                 'inventory_movement_details.movement_detail_id',
                 'inventory_movement_details.quantity',
+                'inventory_movement_details.unit_cost',
             ])
             ->get();
 
@@ -722,12 +848,27 @@ public function update(int $id, array $data): SalesInvoice
             ->where('im.movement_type', '!=', InventoryMovement::TYPE_SALE_DISTRIBUTION)
             ->sum('imd.quantity');
 
+        /* F-3: الكمية المحجوزة لم تعد متاحة لبثع مباشر أو FIFO — الحجز
+           يخفض المتاح فقط، ولا يُنشئ حركة ولا يغيّر الرصيد الفعلي. */
+        $reserved = DB::table('distribution_details as dd')
+            ->join('distributions as d', 'd.id', '=', 'dd.distribution_id')
+            ->whereIn('dd.movement_detail_id', $lots->pluck('movement_detail_id')->all())
+            ->whereNull('dd.sales_invoice_id')
+            ->whereNull('dd.invoiced_at')
+            ->where('d.status', '!=', Distribution::STATUS_CANCELLED)
+            ->select('dd.movement_detail_id')
+            ->selectRaw('SUM(dd.quantity_base) as qty')
+            ->groupBy('dd.movement_detail_id')
+            ->pluck('qty', 'movement_detail_id');
+
         $pool = [];
         $unlinkedRemaining = $unlinkedOut;
 
         foreach ($lots as $lot) {
             $lotId = (int) $lot->movement_detail_id;
-            $available = (float) $lot->quantity - (float) ($consumed[$lotId] ?? 0);
+            $available = (float) $lot->quantity
+                - (float) ($consumed[$lotId] ?? 0)
+                - (float) ($reserved[$lotId] ?? 0);
 
             if ($unlinkedRemaining > 0.000001 && $available > 0.000001) {
                 $take = min($available, $unlinkedRemaining);
@@ -739,7 +880,11 @@ public function update(int $id, array $data): SalesInvoice
                 continue;
             }
 
-            $pool[] = ['id' => $lotId, 'available' => round($available, 6)];
+            $pool[] = [
+                'id'        => $lotId,
+                'available' => round($available, 6),
+                'unit_cost' => (float) $lot->unit_cost,
+            ];
         }
 
         return $pool;
@@ -894,25 +1039,29 @@ public function update(int $id, array $data): SalesInvoice
             ],
         ];
 
+        /* F-6: COGS من تكلفة كل شريحة دفعة فعلية في حركة البيع نفسها —
+           نفس الأرقام التي وُزّعت على الدفعات، فلا تنفصل تكلفة القيد عن
+           تكلفة الحركة ولا تُستخدم آخر تكلفة للمورد لكل الشرائح. */
         $cogsByWarehouse = [];
         $cogsTotalFC = 0;
         $cogsTotalBC = 0;
 
-        foreach ($invoice->details as $detail) {
-            $qty      = (float) $detail->quantity;
-            $costFC   = (float) $detail->cost_price;
-            $lineFC   = $qty * $costFC;
-            $lineBC   = $lineFC * $rate;
+        $cogsRows = DB::table('inventory_movement_details as imd')
+            ->join('inventory_movements as im', 'im.movement_id', '=', 'imd.movement_id')
+            ->where('im.source_type', InventoryMovement::SOURCE_SALES_INVOICE)
+            ->where('im.source_id', $invoice->sales_invoice_id)
+            ->where('im.direction', 'out')
+            ->select('imd.warehouse_id')
+            ->selectRaw('COALESCE(SUM(imd.total), 0) as total')
+            ->groupBy('imd.warehouse_id')
+            ->get();
 
-            $warehouseId = (int) $detail->warehouse_id;
+        foreach ($cogsRows as $row) {
+            $lineFC = (float) $row->total;
+            $lineBC = $lineFC * $rate;
+            $warehouseId = (int) $row->warehouse_id;
 
-            if (!isset($cogsByWarehouse[$warehouseId])) {
-                $cogsByWarehouse[$warehouseId] = ['fc' => 0, 'bc' => 0];
-            }
-
-            $cogsByWarehouse[$warehouseId]['fc'] += $lineFC;
-            $cogsByWarehouse[$warehouseId]['bc'] += $lineBC;
-
+            $cogsByWarehouse[$warehouseId] = ['fc' => $lineFC, 'bc' => $lineBC];
             $cogsTotalFC += $lineFC;
             $cogsTotalBC += $lineBC;
         }
@@ -1088,18 +1237,9 @@ public function update(int $id, array $data): SalesInvoice
                     );
                 }
 
-                $serverCost = $lastCostMap[$costKey];
-
-                $uiCost = (float) ($row['cost_price'] ?? 0);
-
-                if ($uiCost <= 0) {
-                    $costPrice = $serverCost;
-                } elseif ($serverCost <= 0) {
-                    $costPrice = $uiCost;
-                } else {
-                    $diffRatio = abs($uiCost - $serverCost) / $serverCost;
-                    $costPrice = $diffRatio > 0.1 ? $serverCost : $uiCost;
-                }
+                /* F-7: التكلفة من الخادم دائماً. تكلفة الواجهة للعرض فقط
+                   ولا تُقبل كمصدر محاسبي، ولا نافذة تسامح 10%. */
+                $costPrice = (float) $lastCostMap[$costKey];
             }
 
             SalesInvoiceDetail::create([

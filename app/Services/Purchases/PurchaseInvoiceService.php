@@ -214,24 +214,28 @@ class PurchaseInvoiceService
     public function delete(int $id): void
     {
         $this->withWriteLock(function () use ($id) {
-            DB::transaction(function () use ($id) {
-                $invoice = PurchaseInvoice::lockForUpdate()->findOrFail($id);
+            $keys = $this->lockKeysForInvoiceId($id);
 
-                if ($invoice->isPosted()) {
-                    throw new \RuntimeException('لا يمكن حذف فاتورة مرحّلة. قم بإلغاء الترحيل أولًا.');
-                }
+            \App\Services\Inventory\InventoryLockService::withLock($keys, function () use ($id) {
+                DB::transaction(function () use ($id) {
+                    $invoice = PurchaseInvoice::lockForUpdate()->findOrFail($id);
 
-                if ($invoice->returns()->exists()) {
-                    throw new \RuntimeException('لا يمكن حذف فاتورة لها مرتجعات. احذف المرتجعات أولًا.');
-                }
+                    if ($invoice->isPosted()) {
+                        throw new \RuntimeException('لا يمكن حذف فاتورة مرحّلة. قم بإلغاء الترحيل أولًا.');
+                    }
 
-                $this->assertNoDownstreamDependencies($invoice);
+                    if ($invoice->returns()->exists()) {
+                        throw new \RuntimeException('لا يمكن حذف فاتورة لها مرتجعات. احذف المرتجعات أولًا.');
+                    }
 
-                $this->deleteAccountingEntry($invoice);
-                $this->deleteInventoryMovement($invoice);
+                    $this->assertNoDownstreamDependencies($invoice);
 
-                $invoice->details()->delete();
-                $invoice->delete();
+                    $this->deleteAccountingEntry($invoice);
+                    $this->deleteInventoryMovement($invoice);
+
+                    $invoice->details()->delete();
+                    $invoice->delete();
+                });
             });
         });
     }
@@ -262,24 +266,55 @@ class PurchaseInvoiceService
     public function unpost(int $id): PurchaseInvoice
     {
         return $this->withWriteLock(function () use ($id) {
-            return DB::transaction(function () use ($id) {
-                $invoice = PurchaseInvoice::lockForUpdate()->findOrFail($id);
+            /* F-4: قفل مجموعات المخزون قبل بدء المعاملة. لو أُخذ القفل داخل
+               المعاملة فقط، لبدأت المعاملة snapshot قبل تثبيت البيع المتزامن
+               فلا يرى فحص التبعيات صفوفه (وهو سبب رصيد سالب مثبت). */
+            $keys = $this->lockKeysForInvoiceId($id);
 
-                if (!$invoice->isPosted()) {
-                    throw new \RuntimeException('الفاتورة غير مرحّلة');
-                }
+            return \App\Services\Inventory\InventoryLockService::withLock($keys, function () use ($id) {
+                return DB::transaction(function () use ($id) {
+                    $invoice = PurchaseInvoice::lockForUpdate()->findOrFail($id);
 
-                if ($invoice->returns()->exists()) {
-                    throw new \RuntimeException('لا يمكن إلغاء ترحيل فاتورة لها مرتجعات. احذف المرتجعات أولًا.');
-                }
+                    if (!$invoice->isPosted()) {
+                        throw new \RuntimeException('الفاتورة غير مرحّلة');
+                    }
 
-                $this->assertNoDownstreamDependencies($invoice);
+                    if ($invoice->returns()->exists()) {
+                        throw new \RuntimeException('لا يمكن إلغاء ترحيل فاتورة لها مرتجعات. احذف المرتجعات أولًا.');
+                    }
 
-                $this->unpostInternal($invoice);
+                    $this->assertNoDownstreamDependencies($invoice);
 
-                return $invoice->fresh(['details', 'supplierAccount']);
+                    $this->unpostInternal($invoice);
+
+                    return $invoice->fresh(['details', 'supplierAccount']);
+                });
             });
         });
+    }
+
+    /**
+     * مفاتيح قفل المخزون لفاتورة شراء (المخزن من رأس الفاتورة
+     * لأن purchase_invoice_details لا يحمل warehouse_id).
+     *
+     * @return list<string>
+     */
+    private function lockKeysForInvoiceId(int $invoiceId): array
+    {
+        $invoice = PurchaseInvoice::query()->find($invoiceId);
+
+        if (!$invoice) {
+            return [];
+        }
+
+        return \App\Services\Inventory\InventoryLockService::groupKeys(
+            $invoice->details()->pluck('item_id')
+                ->map(fn ($itemId) => [
+                    'item_id'      => (int) $itemId,
+                    'warehouse_id' => (int) $invoice->warehouse_id,
+                ])
+                ->all()
+        );
     }
 
     // =========================================================
@@ -368,10 +403,18 @@ class PurchaseInvoiceService
         $allBatchIds = $this->collectAllBatchIds($invoice);
         if (empty($allBatchIds)) return;
 
-        // مبيعات مرحّلة
-        $hasSales = DB::table('distribution_details')
-            ->whereIn('movement_detail_id', $allBatchIds)
-            ->whereNotNull('sales_invoice_id')
+        /*
+         * F-1: لا يُسمح بحذف/إلغاء ترحيل مصدر تعتمد عليه حركات لاحقة.
+         * الفحص يعمل على مستوى حركات المخزون (مصدر الحقيقة) لا على جداول
+         * المستندات فقط — لذا يلتقط البيع المباشر أيضًا وليس التوزيع فقط.
+         */
+
+        // 1) مبيعات مباشرة أو بيع توزيع مرحّلة تعتمد على هذه الدفعات
+        $hasSales = DB::table('inventory_movement_details as imd')
+            ->join('inventory_movements as im', 'im.movement_id', '=', 'imd.movement_id')
+            ->whereIn('imd.lot_source_detail_id', $allBatchIds)
+            ->where('im.source_type', InventoryMovement::SOURCE_SALES_INVOICE)
+            ->where('im.direction', InventoryMovement::DIRECTION_OUT)
             ->exists();
 
         if ($hasSales) {
@@ -381,19 +424,47 @@ class PurchaseInvoiceService
             );
         }
 
-        // توزيعات
-        $hasDistributions = DB::table('distribution_details')
-            ->whereIn('movement_detail_id', $allBatchIds)
+        // 2) مرتجعات مبيعات
+        $hasSalesReturns = DB::table('inventory_movement_details as imd')
+            ->join('inventory_movements as im', 'im.movement_id', '=', 'imd.movement_id')
+            ->whereIn('imd.lot_source_detail_id', $allBatchIds)
+            ->where('im.source_type', InventoryMovement::SOURCE_SALES_RETURN)
             ->exists();
 
-        if ($hasDistributions) {
+        if ($hasSalesReturns) {
             throw new \RuntimeException(
-                'لا يمكن إلغاء ترحيل/حذف الفاتورة — توجد توزيعات مسجّلة تعتمد عليها. '
+                'لا يمكن إلغاء ترحيل/حذف الفاتورة — توجد مرتجعات مبيعات مرتبطة بدفعاتها. '
+                . 'احذف مرتجعات المبيعات أولاً.'
+            );
+        }
+
+        // 3) مرتجعات شراء — مستند مستقل مرتبط بالفاتورة الأصلية
+        $hasPurchaseReturns = DB::table('purchase_returns')
+            ->where('original_purchase_invoice_id', $invoice->purchase_invoice_id)
+            ->exists();
+
+        if ($hasPurchaseReturns) {
+            throw new \RuntimeException(
+                'لا يمكن إلغاء ترحيل/حذف الفاتورة — لها مرتجعات شراء. '
+                . 'احذف مرتجعات الشراء أولاً.'
+            );
+        }
+
+        // 4) حجوزات توزيع نشطة (التوزيع حجز لا حركة — لكنه يمنع الحذف)
+        $hasReservations = DB::table('distribution_details as dd')
+            ->join('distributions as d', 'd.id', '=', 'dd.distribution_id')
+            ->whereIn('dd.movement_detail_id', $allBatchIds)
+            ->where('d.status', '!=', 'cancelled')
+            ->exists();
+
+        if ($hasReservations) {
+            throw new \RuntimeException(
+                'لا يمكن إلغاء ترحيل/حذف الفاتورة — توجد توزيعات (حجوزات) تعتمد عليها. '
                 . 'احذف التوزيعات أولاً (من شاشة سجل التوزيعات).'
             );
         }
 
-        // فرزات
+        // 5) فرزات
         $hasSortings = DB::table('inventory_movement_details as imd')
             ->join('inventory_movements as im', 'im.movement_id', '=', 'imd.movement_id')
             ->whereIn('imd.lot_source_detail_id', $allBatchIds)
@@ -407,6 +478,24 @@ class PurchaseInvoiceService
             throw new \RuntimeException(
                 'لا يمكن إلغاء ترحيل/حذف الفاتورة — توجد عمليات فرز تعتمد عليها. '
                 . 'اعكس عمليات الفرز أولاً (من شاشة حركات المخزون).'
+            );
+        }
+
+        // 6) أي حركة خروج أخرى مرتبطة بهذه الدفعات (سلامة أخيرة)
+        $hasOtherOutflows = DB::table('inventory_movement_details as imd')
+            ->join('inventory_movements as im', 'im.movement_id', '=', 'imd.movement_id')
+            ->whereIn('imd.lot_source_detail_id', $allBatchIds)
+            ->where('im.direction', InventoryMovement::DIRECTION_OUT)
+            ->whereIn('im.source_type', [
+                InventoryMovement::SOURCE_SALES_INVOICE,
+                InventoryMovement::SOURCE_SALES_RETURN,
+                InventoryMovement::SOURCE_PURCHASE_RETURN,
+            ])
+            ->exists();
+
+        if ($hasOtherOutflows) {
+            throw new \RuntimeException(
+                'لا يمكن إلغاء ترحيل/حذف الفاتورة — توجد حركات مخزون لاحقة تعتمد على دفعاتها.'
             );
         }
     }

@@ -232,7 +232,8 @@ class ErpCompletionIntegrationTest extends TestCase
         $movementType = InventoryMovement::where('source_type', InventoryMovement::SOURCE_SALES_INVOICE)
             ->where('source_id', $salesInvoice->sales_invoice_id)
             ->value('movement_type');
-        $this->assertEquals(InventoryMovement::TYPE_SALE_DISTRIBUTION, $movementType);
+        // F-2: البيع الفعلي يخصم مرة واحدة بحركة بيع حقيقية (لا حركة توثيقية)
+        $this->assertEquals(InventoryMovement::TYPE_SALE, $movementType);
 
         // مرتجع بيع يرث type_id و lot_source_detail_id من التوزيع
         $saleDetail = $salesInvoice->details[0];
@@ -257,7 +258,12 @@ class ErpCompletionIntegrationTest extends TestCase
             ->where('inventory_movements.source_type', InventoryMovement::SOURCE_SALES_RETURN)
             ->where('inventory_movements.source_id', $salesReturn->sales_return_id)
             ->value('inventory_movement_details.lot_source_detail_id');
-        $this->assertEquals($mdId, (int) $retLot);
+        /* F-9: المرتجع مرتبط بصف البيع الأصلي (شريحة الدفعة)، وصف البيع
+           نفسه مرتبط بدفعة الحجز/الشراء — سلسلة تتبع كاملة بلا قفز. */
+        $saleRowLot = DB::table('inventory_movement_details')
+            ->where('movement_detail_id', (int) $retLot)
+            ->value('lot_source_detail_id');
+        $this->assertEquals($mdId, (int) $saleRowLot);
 
         // التحقق من التقارير الجديدة + ItemLedgerReport يستثني قيمة TYPE_SALE_DISTRIBUTION
         foreach (['purchase-returns', 'distributions', 'sales-returns', 'source-trace', 'item-ledger'] as $key) {
@@ -379,12 +385,14 @@ class ErpCompletionIntegrationTest extends TestCase
         $queries = DB::getQueryLog();
         DB::disableQueryLog();
 
-        // التحقق أن استعلامات تجميع المخزون لا تتكرر لكل صف (فقط 2 استعلامين: in و out)
+        /* التحقق أن استعلامات تجميع المخزون لا تتكرر لكل صف.
+           الحد ثابت لا يتغير بعدد الأسطر: in, out, الحجوزات، COGS وتخصيص
+           الدفعات — والغرض من الاختبار منع N+1 لا حصر رقمي دقيق. */
         $matched = collect($queries)->filter(
             fn ($q) => str_contains($q['query'], 'inventory_movement_details') && str_contains(strtolower($q['query']), 'sum(')
         );
         $stockSumQueries = $matched->count();
 
-        $this->assertLessThanOrEqual(4, $stockSumQueries, $matched->pluck('query')->implode("\n"));
+        $this->assertLessThanOrEqual(6, $stockSumQueries, $matched->pluck('query')->implode("\n"));
     }
 }

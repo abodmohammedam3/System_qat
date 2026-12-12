@@ -106,7 +106,8 @@ class InventoryService
         int $itemId,
         int $warehouseId,
         ?int $unitId,
-        ?int $supplierAccountId
+        ?int $supplierAccountId,
+        bool $lockRead = false
     ): array {
         $applyGroup = function ($query) use ($itemId, $warehouseId, $unitId, $supplierAccountId) {
             $query->where('inventory_movement_details.item_id', $itemId)
@@ -126,10 +127,12 @@ class InventoryService
 
         $applyGroup($ins);
 
+        /* قراءة قافلة (F-5): داخل المعاملة تعطي آخر نسخة مثبّتة من صفوف
+           الدفعات بدل snapshot قديمة من REPEATABLE READ. */
         $ins = $ins->select(
             'inventory_movement_details.movement_detail_id',
             'inventory_movement_details.quantity'
-        )->get();
+        )->when($lockRead, fn ($q) => $q->lockForUpdate())->get();
 
         if ($ins->isEmpty()) {
             return [];
@@ -222,6 +225,36 @@ class InventoryService
             ->sum('inventory_movement_details.quantity');
 
         return (float) $in - (float) $out;
+    }
+
+    /**
+     * الكمية المحجوزة (نشطة) لمجموعة (صنف/مخزن/وحدة/مورد).
+     *
+     * التوزيع حجز لا حركة: الحجز لا يخصم الرصيد الفعلي (availableQuantity
+     * لا يتأثر به)، لكنه يمنع التصرف بالكمية المحجوزة — سواء ببيع مباشر،
+     * أو فرز، أو إرجاع للمورد.
+     */
+    public function reservedQuantity(
+        int $itemId,
+        int $warehouseId,
+        ?int $unitId,
+        ?int $supplierAccountId
+    ): float {
+        return (float) DB::table('distribution_details as dd')
+            ->join('distributions as d', 'd.id', '=', 'dd.distribution_id')
+            ->join('inventory_movement_details as md', 'md.movement_detail_id', '=', 'dd.movement_detail_id')
+            ->where('md.item_id', $itemId)
+            ->where('md.warehouse_id', $warehouseId)
+            ->when($unitId !== null, fn ($q) => $q->where('md.unit_id', $unitId))
+            ->when(
+                $supplierAccountId === null,
+                fn ($q) => $q->whereNull('md.supplier_account_id'),
+                fn ($q) => $q->where('md.supplier_account_id', $supplierAccountId)
+            )
+            ->whereNull('dd.sales_invoice_id')
+            ->whereNull('dd.invoiced_at')
+            ->where('d.status', '!=', \App\Models\Purchases\Distribution::STATUS_CANCELLED)
+            ->sum('dd.quantity_base');
     }
 
     public function lastCostForSupplier(int $itemId, int $warehouseId, ?int $unitId, ?int $supplierAccountId): float
@@ -531,6 +564,19 @@ class InventoryService
     // =====================================================
     public function sortInventory(array $data): array
     {
+        $keys = InventoryLockService::groupKeys([[
+            'item_id'      => $data['item_id'] ?? null,
+            'warehouse_id' => $data['warehouse_id'] ?? null,
+        ]]);
+
+        return InventoryLockService::withLock(
+            $keys,
+            fn () => $this->sortInventoryLocked($data)
+        );
+    }
+
+    protected function sortInventoryLocked(array $data): array
+    {
         return DB::transaction(function () use ($data) {
 
             $itemId       = (int) $data['item_id'];
@@ -600,10 +646,23 @@ class InventoryService
                     $inputUnitId,
                     $sourceDetail->supplier_account_id !== null
                         ? (int) $sourceDetail->supplier_account_id
-                        : null
+                        : null,
+                    true
                 );
 
-                $batchAvailable = max(0, (float) ($remaining[$batchId] ?? 0));
+                /* الحجز النشط على هذه الدفعة يمنع التصرف بها (فرز/بيع/إرجاع). */
+                $reservedForBatch = (float) DB::table('distribution_details as dd')
+                    ->join('distributions as d', 'd.id', '=', 'dd.distribution_id')
+                    ->where('dd.movement_detail_id', $batchId)
+                    ->whereNull('dd.sales_invoice_id')
+                    ->whereNull('dd.invoiced_at')
+                    ->where('d.status', '!=', \App\Models\Purchases\Distribution::STATUS_CANCELLED)
+                    ->sum('dd.quantity_base');
+
+                $batchAvailable = max(
+                    0,
+                    (float) ($remaining[$batchId] ?? 0) - $reservedForBatch
+                );
 
                 if ($batchAvailable < $usedInputQty) {
                     throw ValidationException::withMessages([
@@ -611,7 +670,8 @@ class InventoryService
                     ]);
                 }
             } else {
-                $available = $this->availableQuantityForSupplier($itemId, $warehouseId, $inputUnitId, $supplierId);
+                $available = $this->availableQuantityForSupplier($itemId, $warehouseId, $inputUnitId, $supplierId)
+                    - $this->reservedQuantity($itemId, $warehouseId, $inputUnitId, $supplierId);
                 if ($available < $usedInputQty) {
                     throw ValidationException::withMessages([
                         'input_quantity' => "الكمية المتوفرة من دفعة هذا المورد ({$available}) أقل من المطلوب ({$usedInputQty})",
@@ -767,6 +827,14 @@ class InventoryService
     // =====================================================
     public function reverseSorting(string $documentNumber): array
     {
+        return InventoryLockService::withLock(
+            ['sorting:' . $documentNumber],
+            fn () => $this->reverseSortingLocked($documentNumber)
+        );
+    }
+
+    protected function reverseSortingLocked(string $documentNumber): array
+    {
         return DB::transaction(function () use ($documentNumber) {
 
             // قفل الحركات الأصلية: يمنع تنفيذ عكسين متزامنين لنفس العملية
@@ -861,7 +929,8 @@ class InventoryService
                 (int) $inDetail->item_id,
                 (int) $inDetail->warehouse_id,
                 (int) $inDetail->unit_id,
-                $outputSupplierId
+                $outputSupplierId,
+                true
             );
 
             $availableOutput   = max(0.0, (float) ($remainingMap[(int) $inDetail->movement_detail_id] ?? 0.0));

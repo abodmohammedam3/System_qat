@@ -43,8 +43,26 @@ class PurchaseReturnService
     // =========================================================
     public function create(array $data): PurchaseReturn
     {
+        /* F-4: قفل مخزون على مجموعات (صنف/مخزن) قبل المعاملة — يمنع
+           مرتجع شراء متزامن مع بيع/فرز على نفس الدفعة من قراءة رصيد قديم. */
+        $lockKeys = [];
+
+        foreach ($data['details'] ?? [] as $row) {
+            $invoiceDetail = PurchaseInvoiceDetail::find((int) ($row['purchase_invoice_detail_id'] ?? 0));
+
+            if ($invoiceDetail && $invoiceDetail->item_id) {
+                $lockKeys[] = 'stock:' . (int) $invoiceDetail->item_id . ':'
+                    . (int) ($invoiceDetail->warehouse_id ?: ($data['warehouse_id'] ?? 0));
+            }
+        }
+
+        return \App\Services\Inventory\InventoryLockService::withLock($lockKeys, function () use ($data) {
         return $this->withWriteLock(function () use ($data) {
             return DB::transaction(function () use ($data) {
+
+                /* F-10: تحقق من طريقة الدفع قبل الوصول لقاعدة البيانات،
+                   فرسائل Validation واضحة بدل خطأ 500 (SQLSTATE 1048). */
+                $data = $this->validatePaymentData($data);
 
                 $originalInvoiceId = (int) ($data['original_purchase_invoice_id'] ?? 0);
 
@@ -93,6 +111,7 @@ class PurchaseReturnService
 
                 return $purchaseReturn->fresh(['details', 'supplierAccount']);
             });
+        });
         });
     }
 
@@ -489,6 +508,15 @@ class PurchaseReturnService
             $supplierId
         );
 
+        /* الكمية المحجوزة غير متاحة للتصرف — إرجاعها للمورد يترك الحجز
+           بلا رصيد. المتاح = الرصيد الفعلي − الحجوزات النشطة. */
+        $stock -= $this->inventoryService->reservedQuantity(
+            (int) $invoiceDetail->item_id,
+            (int) $warehouseId,
+            $invoiceDetail->unit_id !== null ? (int) $invoiceDetail->unit_id : null,
+            $supplierId
+        );
+
         if ($exceptReturnId) {
             $currentReturnedQty = PurchaseReturnDetail::where('purchase_return_id', $exceptReturnId)
                 ->where('item_id', $invoiceDetail->item_id)
@@ -834,6 +862,45 @@ class PurchaseReturnService
         }
     }
 
+    /**
+     * F-10: طريقة الدفع وحسابها حقول إلزامية في مرتجع الشراء.
+     *
+     * @param  array<string, mixed>  $data
+     * @return array<string, mixed>
+     */
+    protected function validatePaymentData(array $data): array
+    {
+        $method = $data['payment_method'] ?? null;
+
+        if ($method === null || $method === '') {
+            throw ValidationException::withMessages([
+                'payment_method' => 'طريقة الدفع مطلوبة لمرتجع الشراء (آجل / نقدي / بنك).',
+            ]);
+        }
+
+        $method = (int) $method;
+
+        if (!in_array($method, [
+            PurchaseReturn::PAYMENT_CREDIT,
+            PurchaseReturn::PAYMENT_CASH,
+            PurchaseReturn::PAYMENT_BANK,
+        ], true)) {
+            throw ValidationException::withMessages([
+                'payment_method' => 'طريقة الدفع غير صالحة (القيم المسموحة: 1 آجل، 2 نقدي، 3 بنك).',
+            ]);
+        }
+
+        $data['payment_method'] = $method;
+
+        if ($method !== PurchaseReturn::PAYMENT_CREDIT && empty($data['payment_account_id'])) {
+            throw ValidationException::withMessages([
+                'payment_account_id' => 'حساب الصندوق/البنك مطلوب للدفع النقدي أو البنكي.',
+            ]);
+        }
+
+        return $data;
+    }
+
     // =========================================================
     // STOCK AVAILABILITY
     // =========================================================
@@ -880,6 +947,14 @@ class PurchaseReturnService
             $unitId = (int) $unitId;
 
             $stock = $this->inventoryService->availableQuantityForSupplier(
+                $itemId,
+                (int) $warehouseId,
+                $unitId > 0 ? $unitId : null,
+                $supplierId
+            );
+
+            // الكمية المحجوزة غير متاحة للإرجاع (نفس معادلة المتاح الموحّدة)
+            $stock -= $this->inventoryService->reservedQuantity(
                 $itemId,
                 (int) $warehouseId,
                 $unitId > 0 ? $unitId : null,
@@ -960,30 +1035,43 @@ class PurchaseReturnService
         $movementTotal = 0;
 
         foreach ($purchaseReturn->details as $detail) {
-            $quantity  = (float) $detail->quantity;
-            $unitCost  = (float) $detail->unit_cost;
-            $lineTotal = $quantity * $unitCost;
+            /* ✅ F-8: هوية الدفعة — الكمية المرتجعة تُخصم من دفعات الفاتورة
+               الأصلية نفسها (FIFO)، ويُسجّل lot_source_detail_id الصحيح
+               بدلاً من NULL عندما تكون الهوية معروفة. */
+            $allocations = $this->allocatePurchaseReturnLots(
+                $detail,
+                (float) $detail->quantity
+            );
 
             /* ✅ المورد: من فاتورة الأصل عبر سطر الفاتورة المرجعي */
             $supplierAccountId = $detail->originalDetail?->purchaseInvoice?->account_id;
 
-            InventoryMovementDetail::create([
-                'movement_id'  => $movement->movement_id,
-                'item_id'      => $detail->item_id,
-                'type_id'      => $detail->type_id,
-                'unit_id'      => $detail->unit_id,
-                'code'         => $detail->code,
-                'warehouse_id' => $detail->warehouse_id ?: $headerWarehouse,
-                'supplier_account_id' => $supplierAccountId !== null ? (int) $supplierAccountId : null,
-                'quantity'     => $quantity,
-                'unit_cost'    => $unitCost,
-                'min_price'    => null,
-                'max_price'    => null,
-                'sale_price'   => null,
-                'total'        => $lineTotal,
-            ]);
+            foreach ($allocations as $allocation) {
+                $allocQty  = (float) $allocation['quantity'];
+                $unitCost  = (float) ($allocation['unit_cost'] ?? 0) > 0
+                    ? (float) $allocation['unit_cost']
+                    : (float) $detail->unit_cost;
+                $lineTotal = $allocQty * $unitCost;
 
-            $movementTotal += $lineTotal;
+                InventoryMovementDetail::create([
+                    'movement_id'  => $movement->movement_id,
+                    'item_id'      => $detail->item_id,
+                    'type_id'      => $detail->type_id,
+                    'unit_id'      => $detail->unit_id,
+                    'code'         => $detail->code,
+                    'warehouse_id' => $detail->warehouse_id ?: $headerWarehouse,
+                    'supplier_account_id' => $supplierAccountId !== null ? (int) $supplierAccountId : null,
+                    'lot_source_detail_id' => $allocation['lot'],
+                    'quantity'     => $allocQty,
+                    'unit_cost'    => $unitCost,
+                    'min_price'    => null,
+                    'max_price'    => null,
+                    'sale_price'   => null,
+                    'total'        => $lineTotal,
+                ]);
+
+                $movementTotal += $lineTotal;
+            }
         }
 
         $movement->total = $movementTotal;
@@ -991,6 +1079,106 @@ class PurchaseReturnService
 
         $movement->load('details');
         $this->inventoryService->applyMovement($movement);
+    }
+
+    /**
+     * توزيع كمية المرتجع على دفعات فاتورة الشراء الأصلية (FIFO).
+     *
+     * - لا يتجاوز المتاح من كل دفعة (batchRemainingMap = كل الصادر
+     *   المرتبط + الصادر التاريخي غير المرتبط موزعاً FIFO).
+     * - لا ينشئ روابط غير حقيقية: إذا لم توجد دفعة معروفة ( بيانات
+     *   قديمة أو دفعة فرز بلا أصل) يبقى المعرف NULL.@param  PurchaseReturnDetail  $detail
+     * @return list<array{lot: ?int, quantity: float, unit_cost: float}>
+     */
+    protected function allocatePurchaseReturnLots(PurchaseReturnDetail $detail, float $quantity): array
+    {
+        $fallback = [[
+            'lot'       => null,
+            'quantity'  => $quantity,
+            'unit_cost' => (float) $detail->unit_cost,
+        ]];
+
+        if ($quantity <= 0) {
+            return [];
+        }
+
+        $invoiceDetail = $detail->originalDetail;
+
+        if (!$invoiceDetail) {
+            return $fallback;
+        }
+
+        $warehouseId = (int) ($invoiceDetail->warehouse_id ?: $detail->warehouse_id);
+
+        $lots = InventoryMovementDetail::query()
+            ->join('inventory_movements as im', 'im.movement_id', '=', 'inventory_movement_details.movement_id')
+            ->where('im.source_type', InventoryMovement::SOURCE_PURCHASE_INVOICE)
+            ->where('im.source_id', $invoiceDetail->purchase_invoice_id)
+            ->where('im.direction', 'in')
+            ->where('inventory_movement_details.item_id', $detail->item_id)
+            ->where('inventory_movement_details.warehouse_id', $warehouseId)
+            ->when($detail->unit_id !== null, fn ($q) => $q->where('inventory_movement_details.unit_id', $detail->unit_id))
+            ->orderBy('inventory_movement_details.movement_detail_id')
+            ->select([
+                'inventory_movement_details.movement_detail_id',
+                'inventory_movement_details.supplier_account_id',
+                'inventory_movement_details.unit_cost',
+            ])
+            ->get();
+
+        if ($lots->isEmpty()) {
+            return $fallback;
+        }
+
+        $supplierId = $lots->first()->supplier_account_id !== null
+            ? (int) $lots->first()->supplier_account_id
+            : null;
+
+        $remainingMap = $this->inventoryService->batchRemainingMap(
+            (int) $detail->item_id,
+            $warehouseId,
+            $detail->unit_id !== null ? (int) $detail->unit_id : null,
+            $supplierId,
+            true
+        );
+
+        $remaining = round($quantity, 6);
+        $allocations = [];
+
+        foreach ($lots as $lot) {
+            if ($remaining <= 0.000001) {
+                break;
+            }
+
+            $lotId = (int) $lot->movement_detail_id;
+            $available = (float) ($remainingMap[$lotId] ?? 0.0);
+
+            if ($available <= 0.000001) {
+                continue;
+            }
+
+            $take = round(min($available, $remaining), 6);
+
+            $allocations[] = [
+                'lot'       => $lotId,
+                'quantity'  => $take,
+                'unit_cost' => (float) $lot->unit_cost,
+            ];
+
+            $remaining = round($remaining - $take, 6);
+        }
+
+        if ($remaining > 0.000001) {
+            /* بيانات قديمة بلا دفعة كافية: يُترك المتبقي بلا رابط بدل
+               اختراع هوية غير حقيقية (ممنوع). */
+            $allocations[] = [
+                'lot'       => null,
+                'quantity'  => $remaining,
+                'unit_cost' => (float) $detail->unit_cost,
+            ];
+        }
+
+        return $allocations;
     }
 
     public function deleteInventoryMovement(PurchaseReturn $purchaseReturn): void

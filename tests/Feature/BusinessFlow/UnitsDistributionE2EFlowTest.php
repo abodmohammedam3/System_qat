@@ -340,16 +340,16 @@ class UnitsDistributionE2EFlowTest extends TestCase
         $this->assertEqualsWithDelta(10.0, (float) $kiloRow->quantity_base, 0.0001);
         $this->assertEqualsWithDelta(120000.0, (float) $kiloRow->total, 0.01);
 
-        // حركة توزيع حقيقية بالخصم بوحدة الدفعة
-        $distMovement = InventoryMovement::query()
-            ->where('source_type', InventoryMovement::SOURCE_DISTRIBUTION)
-            ->where('source_id', $dist1Id)
-            ->firstOrFail();
-        $this->assertEquals(InventoryMovement::TYPE_DISTRIBUTION, $distMovement->movement_type);
-        $this->assertEqualsWithDelta(152250.0, (float) $distMovement->total, 0.01, 'خصم 15 كيلو × 10,150');
+        /* F-2: التوزيع حجز فقط — لا حركة مخزون ولا خصم، والرصيد الفعلي 120. */
+        $this->assertFalse(
+            InventoryMovement::query()
+                ->where('source_type', InventoryMovement::SOURCE_DISTRIBUTION)
+                ->where('source_id', $dist1Id)
+                ->exists(),
+            'الحجز لا ينشئ حركة مخزون'
+        );
 
-        // الرصيد بعد التوزيع: 120 − 15 = 105
-        $this->assertEqualsWithDelta(105.0, $inventory->availableQuantity($this->itemId, $this->warehouseId, $this->kiloUnitId), 0.0001);
+        $this->assertEqualsWithDelta(120.0, $inventory->availableQuantity($this->itemId, $this->warehouseId, $this->kiloUnitId), 0.0001);
 
         // العرض (نافذة التوزيع بعد الحفظ): السعر والإجمالي الصحيحان
         $show = $this->getJson("/operation/purchases/distribution/{$dist1Id}")->assertOk();
@@ -388,15 +388,15 @@ class UnitsDistributionE2EFlowTest extends TestCase
         $this->assertEqualsWithDelta(15000.0, (float) $saleDetail->price, 0.01);
         $this->assertEquals($this->pieceUnitId, (int) $saleDetail->unit_id, 'الوحدة من صف التوزيع (حبة)');
 
-        // حركة بيع توزيع توثيقية (لا خصم مزدوج)
+        // البيع الفعلي يخصم مرة واحدة بحركة بيع حقيقية
         $this->assertDatabaseHas('inventory_movements', [
             'source_type' => InventoryMovement::SOURCE_SALES_INVOICE,
             'source_id'   => $salesInvoiceId1,
-            'movement_type' => InventoryMovement::TYPE_SALE_DISTRIBUTION,
+            'movement_type' => InventoryMovement::TYPE_SALE,
         ]);
 
-        // الرصيد لم يتغير (الخصم تم عند التوزيع): 105
-        $this->assertEqualsWithDelta(105.0, $inventory->availableQuantity($this->itemId, $this->warehouseId, $this->kiloUnitId), 0.0001);
+        // الرصيد بعد بيع 5 كيلو: 120 − 5 = 115
+        $this->assertEqualsWithDelta(115.0, $inventory->availableQuantity($this->itemId, $this->warehouseId, $this->kiloUnitId), 0.0001);
 
         // حالة التوزيع: إصدار جزئي لعميل1 فقط (صف من 2) → يبقى مسودة بحماية الإصدار الجزئي
         $this->assertEquals(1, DistributionDetail::where('distribution_id', $dist1Id)->whereNotNull('sales_invoice_id')->count());
@@ -599,16 +599,16 @@ class UnitsDistributionE2EFlowTest extends TestCase
         $this->assertEqualsWithDelta(4.0, (float) $cust4KiloAfter->quantity, 0.0001);
         $this->assertEqualsWithDelta(50000.0, (float) $cust4KiloAfter->total, 0.01);
 
-        // حركة التوزيع أُعيد بناؤها: (5×0.3) + 2 + (6×0.2) + 4 = 8.7 كيلو
-        $dist2Movement = InventoryMovement::query()
-            ->where('source_type', InventoryMovement::SOURCE_DISTRIBUTION)
-            ->where('source_id', $dist2Id)
-            ->firstOrFail();
-        $dist2Qty = $dist2Movement->details()->sum('quantity');
-        $this->assertEqualsWithDelta(8.7, (float) $dist2Qty, 0.0001, 'حركة المخزون طابقت الصفوف المعدلة');
+        // لا حركة توزيع: الحجز على 7.5 كيلو لا يخصم الرصيد
+        $this->assertFalse(
+            InventoryMovement::query()
+                ->where('source_type', InventoryMovement::SOURCE_DISTRIBUTION)
+                ->where('source_id', $dist2Id)
+                ->exists()
+        );
 
-        // الرصيد: 85 (بعد حذف الفاتورة B) − 8.7 (توزيع 2) = 76.3 — خصم توزيع 1 (15) محسوب مسبقاً في الـ 85
-        $this->assertEqualsWithDelta(76.3, $inventory->availableQuantity($this->itemId, $this->warehouseId, $this->kiloUnitId), 0.0001);
+        // الرصيد الفعلي: 85 − 3.5 (بيع عميل1 من توزيع 2) = 81.5
+        $this->assertEqualsWithDelta(81.5, $inventory->availableQuantity($this->itemId, $this->warehouseId, $this->kiloUnitId), 0.0001);
 
         /* ══════════ السيناريو 8 + 11: فاتورة بيع مباشرة بسعر مُغير ══════════ */
         $directSaleRes = $this->postJson('/operation/sales/invoices', [
@@ -640,8 +640,8 @@ class UnitsDistributionE2EFlowTest extends TestCase
         $directSale = SalesInvoice::findOrFail($directSaleId);
         $this->assertEqualsWithDelta(135000.0, (float) $directSale->total_in_invoice_currency, 0.01);
 
-        // الرصيد بعد البيع المباشر: 76.3 − 10 = 66.3
-        $this->assertEqualsWithDelta(66.3, $inventory->availableQuantity($this->itemId, $this->warehouseId, $this->kiloUnitId), 0.0001);
+        // الرصيد بعد البيع المباشر: 81.5 − 10 = 71.5
+        $this->assertEqualsWithDelta(71.5, $inventory->availableQuantity($this->itemId, $this->warehouseId, $this->kiloUnitId), 0.0001);
 
         /* ══════════ السيناريو 9: مرتجعات من فاتورة موزَّعة ومباعة ══════════ */
         $purchaseDetailId = DB::table('purchase_invoice_details')
@@ -676,8 +676,8 @@ class UnitsDistributionE2EFlowTest extends TestCase
             'is_posted'          => 1,
         ]);
 
-        // الرصيد بعد مرتجع الشراء: 66.3 − 10 = 56.3
-        $this->assertEqualsWithDelta(56.3, $inventory->availableQuantity($this->itemId, $this->warehouseId, $this->kiloUnitId), 0.0001);
+        // الرصيد بعد مرتجع الشراء: 71.5 − 10 = 61.5
+        $this->assertEqualsWithDelta(61.5, $inventory->availableQuantity($this->itemId, $this->warehouseId, $this->kiloUnitId), 0.0001);
 
         // قيد مرتجع الشراء انشأ ولم يمس قيود غيره بنفس الرقم التسلسلي
         $this->assertSame(
@@ -722,8 +722,8 @@ class UnitsDistributionE2EFlowTest extends TestCase
             'is_posted'       => 1,
         ]);
 
-        // الرصيد بعد مرتجع البيع: 56.3 + 10 = 66.3
-        $this->assertEqualsWithDelta(66.3, $inventory->availableQuantity($this->itemId, $this->warehouseId, $this->kiloUnitId), 0.0001);
+        // الرصيد بعد مرتجع البيع: 61.5 + 10 = 71.5
+        $this->assertEqualsWithDelta(71.5, $inventory->availableQuantity($this->itemId, $this->warehouseId, $this->kiloUnitId), 0.0001);
 
         /* ══════════ السيناريو 10: أرصدة المخازن وحركاتها ══════════ */
         // شاشة أرصدة الدفعات تعيد الرصيد المتبقي الحيّ لكل حاوية دفعة:
@@ -740,10 +740,10 @@ class UnitsDistributionE2EFlowTest extends TestCase
             && (int) $r['warehouse_id'] === $this->warehouseId
             && (int) $r['unit_id'] === $this->kiloUnitId
             && $r['type_id'] === null
-            && abs((float) $r['quantity'] - 56.3) < 0.0001
+            && abs((float) $r['quantity'] - 61.5) < 0.0001
         );
         $this->assertNotNull($purchaseBatchRow, 'دفعة الشراء ظاهرة في شاشة الأرصدة');
-        $this->assertEqualsWithDelta(56.3, (float) $purchaseBatchRow['quantity'], 0.0001, 'الرصيد المتبقي لدفعة الشراء بعد مرتجع الشراء والتوزيعين والبيع المباشر');
+        $this->assertEqualsWithDelta(61.5, (float) $purchaseBatchRow['quantity'], 0.0001, 'الرصيد المتبقي لدفعة الشراء بعد مرتجع الشراء والبيوع المباشرة');
 
         // إجمالي الأرصدة المعروضة = رصيد المحرك (المتبقي من الدفعة + دفعة مرتجع البيع)
         $screenTotal = collect($balances->json('data'))
@@ -751,7 +751,7 @@ class UnitsDistributionE2EFlowTest extends TestCase
                 && (int) $r['warehouse_id'] === $this->warehouseId
                 && (int) $r['unit_id'] === $this->kiloUnitId)
             ->sum(fn ($r) => (float) $r['quantity']);
-        $this->assertEqualsWithDelta(66.3, (float) $screenTotal, 0.0001, 'إجمالي أرصدة الشاشة يطابق رصيد المحرك');
+        $this->assertEqualsWithDelta(71.5, (float) $screenTotal, 0.0001, 'إجمالي أرصدة الشاشة يطابق رصيد المحرك');
 
         // دفعة مرتجع البيع (10) ظاهرة كدفعة مستقلة مرتبطة بحركة البيع
         $returnedLotRow = collect($balances->json('data'))->first(fn ($r) =>
@@ -763,10 +763,10 @@ class UnitsDistributionE2EFlowTest extends TestCase
         $this->assertNotNull($returnedLotRow, 'دفعة مرتجع البيع ظاهرة في شاشة الأرصدة');
         $this->assertEqualsWithDelta(10150.0, (float) $purchaseBatchRow['unit_cost'], 0.01, 'تكلفة الدفعة شاملة التكاليف');
 
-        // سلسلة الأرصدة عبر المحرك الحقيقي (تم التحقق منها في كل خطوة أعلاه):
-        // شراء 120 → حذف فاتورة B (−20) → توزيع 1 (−15) → توزيع 2 (−8.7)
-        // → بيع مباشر (−10) → مرتجع شراء (−10) → مرتجع بيع (+10) = 66.3
-        $this->assertEqualsWithDelta(66.3, $inventory->availableQuantity($this->itemId, $this->warehouseId, $this->kiloUnitId), 0.0001);
+        // سلسلة الأرصدة عبر المحرك الحقيقي (التوزيع حجز لا خصم):
+        // شراء 120 → حذف فاتورة B (−20) → بيع توزيع 1 (−15) → بيع توزيع 2 (−3.5)
+        // → بيع مباشر (−10) → مرتجع شراء (−10) → مرتجع بيع (+10) = 71.5
+        $this->assertEqualsWithDelta(71.5, $inventory->availableQuantity($this->itemId, $this->warehouseId, $this->kiloUnitId), 0.0001);
 
         // أنواع الحركات الظاهرة في السلسلة
         $this->assertDatabaseHas('inventory_movements', [
@@ -817,9 +817,9 @@ class UnitsDistributionE2EFlowTest extends TestCase
 
         // صفوف توزيع 1 (كل سطر تفصيل = صف) — مجموع line_total = 152,250
         $dist1Code = Distribution::find($dist1Id)->code;
-        // كود التوزيع رقم متسلسل قصير ("1") — المطابقة النصية المباشرة كانت
-        // تلتقط «مرتجع شراء رقم 1» أيضاً. نطابق عبارة التوزيع كاملة.
-        $dist1Marker = 'توزيع رقم ' . $dist1Code;
+        /* التوزيع حجز فقط، فلا حركة «توزيع». الداشبورد يعرض حركة البيع
+           الفعلية الناتجة عن الحجز، وبيانها يحمل كود التوزيع. */
+        $dist1Marker = 'توزيع أصناف مشتريات — ' . $dist1Code;
         $dist1DashRows = $distributionRows->filter(fn ($r) => str_contains((string) ($r['statement'] ?? ''), $dist1Marker));
         $this->assertFalse($dist1DashRows->isEmpty(), "توزيع E2E ({ $dist1Code}) ظاهر في جدول التوزيع");
         $this->assertEqualsWithDelta(

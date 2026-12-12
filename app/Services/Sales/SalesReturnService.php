@@ -60,6 +60,18 @@ class SalesReturnService
 
     public function create(array $data): SalesReturn
     {
+        /* F-4: قفل مخزون على مجموعات (صنف/مخزن) قبل المعاملة. */
+        $lockKeys = [];
+
+        foreach ($data['details'] ?? [] as $row) {
+            $invoiceDetail = SalesInvoiceDetail::find((int) ($row['sales_invoice_detail_id'] ?? 0));
+
+            if ($invoiceDetail && $invoiceDetail->item_id) {
+                $lockKeys[] = 'stock:' . (int) $invoiceDetail->item_id . ':' . (int) $invoiceDetail->warehouse_id;
+            }
+        }
+
+        return \App\Services\Inventory\InventoryLockService::withLock($lockKeys, function () use ($data) {
         return $this->withWriteLock(function () use ($data) {
             return DB::transaction(function () use ($data) {
 
@@ -91,6 +103,7 @@ class SalesReturnService
 
                 return $salesReturn->fresh(['details', 'customerAccount']);
             });
+        });
         });
     }
 
@@ -491,24 +504,31 @@ class SalesReturnService
             foreach ($allocations as $allocation) {
                 $allocQuantity = (float) $allocation['quantity'];
 
+                /* قد تُعاد الكمية بوحدة صف البيع الأصلي (توزيع) — عندئذ
+                   تُستخدم وحدته وتكلفته لتبقى معادلة الدفعة متسقة. */
+                $allocUnitId = $allocation['unit_id'] ?? $detail->unit_id;
+                $allocCost   = isset($allocation['unit_cost'])
+                    ? (float) $allocation['unit_cost']
+                    : $unitCost;
+
                 InventoryMovementDetail::create([
                     'movement_id'  => $movement->movement_id,
                     'item_id'      => $detail->item_id,
                     'type_id'      => $detail->type_id,
-                    'unit_id'      => $detail->unit_id,
+                    'unit_id'      => $allocUnitId,
                     'code'         => $detail->code,
                     'warehouse_id' => $detail->warehouse_id ?: $headerWarehouse,
                     'supplier_account_id'  => $supplierAccountId,
                     'lot_source_detail_id' => $allocation['lot'],
                     'quantity'     => $allocQuantity,
-                    'unit_cost'    => $unitCost,
+                    'unit_cost'    => $allocCost,
                     'min_price'    => null,
                     'max_price'    => null,
                     'sale_price'   => $detail->price,
-                    'total'        => $allocQuantity * $unitCost,
+                    'total'        => $allocQuantity * $allocCost,
                 ]);
 
-                $movementTotal += $allocQuantity * $unitCost;
+                $movementTotal += $allocQuantity * $allocCost;
             }
         }
 
@@ -552,8 +572,80 @@ class SalesReturnService
             ->where('sales_invoice_id', $invoiceDetail->sales_invoice_id)
             ->exists();
 
+        /* F-9: لا ربط بصف حركة توزيع. فاتورة التوزيع أصبحت تُنشئ صفوف بيع
+           حقيقية تحمل هوية الدفعة (lot_source_detail_id)، فالمرتجع يُخصص
+           على صفوف البيع نفسها (وتُدعم الدفعات المتعددة).
+           الكميات تُحوّل إلى وحدة صف البيع (قد تختلف عن وحدة الفاتورة)
+           بنسبة ثابتة، فلا تختلط وحدتان في معادلة واحدة. */
         if ($isFromDistribution) {
-            return $fallback;
+            $saleRows = InventoryMovementDetail::query()
+                ->join('inventory_movements as im', 'im.movement_id', '=', 'inventory_movement_details.movement_id')
+                ->where('im.source_type', InventoryMovement::SOURCE_SALES_INVOICE)
+                ->where('im.source_id', $invoiceDetail->sales_invoice_id)
+                ->where('im.direction', InventoryMovement::DIRECTION_OUT)
+                ->where('inventory_movement_details.item_id', $invoiceDetail->item_id)
+                ->where('inventory_movement_details.warehouse_id', $invoiceDetail->warehouse_id)
+                ->orderBy('inventory_movement_details.movement_detail_id')
+                ->select('inventory_movement_details.*')
+                ->get();
+
+            if ($saleRows->isEmpty()) {
+                return $fallback;
+            }
+
+            $saleTotal = (float) $saleRows->sum('quantity');
+            $lineQty   = (float) $invoiceDetail->quantity;
+            $ratio     = ($lineQty > 0.000001 && $saleTotal > 0.000001)
+                ? ($saleTotal / $lineQty)
+                : 1.0;
+
+            $needed  = round($quantity * $ratio, 6);
+            $rowIds  = $saleRows->pluck('movement_detail_id')->map(fn ($id) => (int) $id)->all();
+
+            $alreadyReturned = DB::table('inventory_movement_details as imd')
+                ->join('inventory_movements as im', 'im.movement_id', '=', 'imd.movement_id')
+                ->whereIn('imd.lot_source_detail_id', $rowIds)
+                ->where('im.source_type', InventoryMovement::SOURCE_SALES_RETURN)
+                ->select('imd.lot_source_detail_id as lot_id')
+                ->selectRaw('SUM(imd.quantity) as qty')
+                ->groupBy('imd.lot_source_detail_id')
+                ->pluck('qty', 'lot_id');
+
+            $allocations = [];
+            $remaining   = $needed;
+
+            foreach ($saleRows as $row) {
+                if ($remaining <= 0.000001) {
+                    break;
+                }
+
+                $rowId = (int) $row->movement_detail_id;
+                $available = (float) $row->quantity
+                    - (float) ($alreadyReturned[$rowId] ?? 0)
+                    - (float) ($reserved[$rowId] ?? 0);
+
+                if ($available <= 0.000001) {
+                    continue;
+                }
+
+                $take = round(min($available, $remaining), 6);
+
+                $allocations[] = [
+                    'lot'       => $rowId,
+                    'quantity'  => $take,
+                    'unit_id'   => $row->unit_id,
+                    'unit_cost' => (float) $row->unit_cost,
+                ];
+
+                $reserved[$rowId] = (float) ($reserved[$rowId] ?? 0) + $take;
+                $remaining = round($remaining - $take, 6);
+            }
+
+            if ($remaining > 0.000001) {
+                return $fallback;
+            }
+
+            return $allocations;
         }
 
         /* ✅ المطابقة تشمل سعر السطر (sale_price المخزن على صف الحركة):

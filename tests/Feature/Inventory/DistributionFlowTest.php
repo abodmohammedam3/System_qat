@@ -273,8 +273,9 @@ class DistributionFlowTest extends TestCase
         $this->assertEqualsWithDelta(4.0, (float) $distDetail->quantity_base, 0.0001);
         $this->assertEqualsWithDelta(600.0, (float) $distDetail->total, 0.0001);
 
+        /* التوزيع حجز فقط: الرصيد الفعلي لا يتغير (10 كما هو). */
         $this->assertEqualsWithDelta(
-            6.0,
+            10.0,
             $inventory->availableQuantity($this->itemId, $this->warehouseId, $this->unitId),
             0.0001
         );
@@ -289,13 +290,19 @@ class DistributionFlowTest extends TestCase
         $salesInvoiceId = (int) $issueRes->json('sales_invoice_id');
         $this->assertGreaterThan(0, $salesInvoiceId);
 
-        // التحقق من إنشاء حركة sale_distribution التوثيقية
+        /* F-2: لا حركة عند الحجز. عند البيع الفعلي تُنشأ حركة بيع حقيقية
+           واحدة (sale) — لا sale_distribution توثيقية ولا خصم مزدوج. */
         $this->assertDatabaseHas('inventory_movements', [
             'source_type'   => InventoryMovement::SOURCE_SALES_INVOICE,
             'source_id'     => $salesInvoiceId,
-            'movement_type' => InventoryMovement::TYPE_SALE_DISTRIBUTION,
+            'movement_type' => InventoryMovement::TYPE_SALE,
             'direction'     => InventoryMovement::DIRECTION_OUT,
         ]);
+
+        $this->assertFalse(
+            InventoryMovement::where('source_type', InventoryMovement::SOURCE_DISTRIBUTION)->exists(),
+            'الحجز لا ينشئ حركة مخزون'
+        );
 
         // 4. الرصيد يبقى 6 (لا خصم مزدوج بعد إصدار فاتورة البيع)
         $this->assertEqualsWithDelta(
@@ -396,13 +403,13 @@ class DistributionFlowTest extends TestCase
         $this->assertEqualsWithDelta(500.0, (float) $pieceRow->unit_weight, 0.0001);
         $this->assertEqualsWithDelta(50.0, (float) $pieceRow->unit_cost, 0.0001);
 
-        // الرصيد المتبقي بالكيلو: 10 - (0.5 + 1.5) = 8.0
+        /* التوزيع حجز فقط: الرصيد الفعلي يبقى 10 كيلو (الحجز 2 كيلو في المتاح فقط). */
         $available = app(InventoryService::class)->availableQuantity(
             $this->itemId,
             $this->warehouseId,
             $kiloUnitId
         );
-        $this->assertEqualsWithDelta(8.0, $available, 0.0001);
+        $this->assertEqualsWithDelta(10.0, $available, 0.0001);
     }
 
     public function test_second_invoice_for_same_distribution_and_over_quantity_are_rejected(): void
@@ -722,18 +729,12 @@ class DistributionFlowTest extends TestCase
 
         $distributionId = (int) $distRes->json('id');
 
-        // التحقق من حفظ supplier_account_id في حركة التوزيع لكل صف
-        $distMovement = InventoryMovement::where('source_type', InventoryMovement::SOURCE_DISTRIBUTION)
-            ->where('source_id', $distributionId)
-            ->firstOrFail();
-
-        $distMovSuppliers = InventoryMovementDetail::where('movement_id', $distMovement->movement_id)
-            ->pluck('supplier_account_id')
-            ->map(fn($v) => (int) $v)
-            ->all();
-
-        $this->assertContains($this->supplierAccountId, $distMovSuppliers);
-        $this->assertContains($supplier2Id, $distMovSuppliers);
+        // التوزيع حجز فقط: لا حركة مخزون ولا خصم
+        $this->assertFalse(
+            InventoryMovement::where('source_type', InventoryMovement::SOURCE_DISTRIBUTION)
+                ->where('source_id', $distributionId)
+                ->exists()
+        );
 
         // إصدار فاتورة بيع والتحقق من حفظ المورد على تفاصيل الفاتورة وحركة sale_distribution
         $issueRes = $this->postJson(route('purchases.distribution.issue-invoice'), [
@@ -751,6 +752,19 @@ class DistributionFlowTest extends TestCase
 
         $this->assertContains($this->supplierAccountId, $saleSuppliers);
         $this->assertContains($supplier2Id, $saleSuppliers);
+
+        // حركة البيع تحفظ مصدر كل دفعة (المورد) لكل صف
+        $saleMovement = InventoryMovement::where('source_type', InventoryMovement::SOURCE_SALES_INVOICE)
+            ->where('source_id', $salesInvoiceId)
+            ->firstOrFail();
+
+        $saleMovSuppliers = InventoryMovementDetail::where('movement_id', $saleMovement->movement_id)
+            ->pluck('supplier_account_id')
+            ->map(fn ($v) => (int) $v)
+            ->all();
+
+        $this->assertContains($this->supplierAccountId, $saleMovSuppliers);
+        $this->assertContains($supplier2Id, $saleMovSuppliers);
     }
 
     public function test_mixed_currencies_distribution_invoice_is_rejected(): void

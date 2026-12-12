@@ -16,8 +16,10 @@ class Distribution extends Model
         'invoiced_at'       => 'datetime',
     ];
 
-    public const STATUS_DRAFT    = 'draft';
-    public const STATUS_INVOICED = 'invoiced';
+    public const STATUS_DRAFT     = 'draft';
+    public const STATUS_INVOICED  = 'invoiced';
+    /* إلغاء الحجز: لا حركة مخزون ولا قيد — يُحرّر الكمية فقط */
+    public const STATUS_CANCELLED = 'cancelled';
 
     /** @return HasMany<DistributionDetail, $this> */
     public function details(): HasMany
