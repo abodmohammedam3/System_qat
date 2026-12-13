@@ -61,8 +61,14 @@ switch ($Action) {
     "detect-tool" {
         # $PatchDir is reused as ToolName ("mysql", "mysqldump", "git", "composer", "npm")
         $tool = $PatchDir
-        $cmd = Get-Command $tool -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source
-        if ($cmd) { Write-Output $cmd; exit 0 }
+        if ($tool -in @("npm", "composer")) {
+            $cmdAll = Get-Command $tool -All -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -ErrorAction SilentlyContinue
+            $preferred = $cmdAll | Where-Object { $_ -match '\.(cmd|bat|exe)$' } | Select-Object -First 1
+            if ($preferred) { Write-Output $preferred; exit 0 }
+        } else {
+            $cmd = Get-Command $tool -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source
+            if ($cmd) { Write-Output $cmd; exit 0 }
+        }
 
         $drives = Get-PSDrive -PSProvider FileSystem | Select-Object -ExpandProperty Root
         foreach ($root in $drives) {
@@ -218,6 +224,11 @@ switch ($Action) {
                     New-Item -ItemType Directory -Path $parent -Force | Out-Null
                     Copy-Item -LiteralPath $src -Destination $dest -Force
                     Write-Output "RESTORED: $($entry.path)"
+                }
+            } else {
+                if (Test-Path -LiteralPath $dest) {
+                    Remove-Item -LiteralPath $dest -Force -ErrorAction SilentlyContinue
+                    Write-Output "REMOVED_NEW: $($entry.path)"
                 }
             }
         }

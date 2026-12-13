@@ -9,8 +9,13 @@ if %errorLevel% neq 0 (
 )
 
 echo Removing scheduled tasks...
-schtasks /delete /tn "LaravelQueueWorker_ERP_Q" /f
-schtasks /delete /tn "LaravelScheduler_ERP_Q" /f
+schtasks /delete /tn "LaravelQueueWorker_ERP_Q" /f >nul 2>&1
+schtasks /delete /tn "LaravelScheduler_ERP_Q" /f >nul 2>&1
+
+if exist "%~dp0..\..\storage\app\worker" (
+    echo Cleaning worker scripts...
+    rmdir /s /q "%~dp0..\..\storage\app\worker"
+)
 
 echo Done.
-pause
+if not "%SQ_NO_PAUSE%"=="1" pause

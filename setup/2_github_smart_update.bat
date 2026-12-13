@@ -8,7 +8,7 @@ set "APPROVED_BRANCH=review"
 set "SCRIPT_DIR=%~dp0"
 if "%SCRIPT_DIR:~-1%"=="\" set "SCRIPT_DIR=%SCRIPT_DIR:~0,-1%"
 set "HELPERS_DIR=%SCRIPT_DIR%\helpers"
-set "LOG_FILE=%SCRIPT_DIR%\github_update_log.txt"
+set "LOG_FILE=%TEMP%\system_qat_github_update.log"
 set "STEP_NAME=Initialization"
 
 echo ============================================================================
@@ -54,7 +54,8 @@ if "%PHP_EXE%"=="" (
     call :FailStep "%STEP_NAME%" "PHP 8.2+ not found." 1
     exit /b 1
 )
-for /f "delims=" %%O in ('"%PHP_EXE%" "%HELPERS_DIR%\db_helper.php" check-php "%PROJECT_DIR%" 2^>^&1') do set "PHP_VER_OUT=%%O"
+ver >nul
+for /f "delims=" %%O in ('""%PHP_EXE%" "%HELPERS_DIR%\db_helper.php" check-php "%PROJECT_DIR%" 2^>^&1"') do set "PHP_VER_OUT=%%O"
 set "RC=!errorlevel!"
 if !RC! neq 0 (
     call :FailStep "%STEP_NAME%" "!PHP_VER_OUT!" !RC!
@@ -107,12 +108,15 @@ call :Log "[OK] Active branch verified: %CUR_BRANCH%"
 set "STEP_NAME=Verify Clean Working Tree"
 set "IS_DIRTY=0"
 for /f "delims=" %%S in ('"%GIT_EXE%" status --porcelain 2^>nul') do (
-    if "!IS_DIRTY!"=="0" (
-        echo [ERROR] Local modifications or untracked files detected:
-        set "IS_DIRTY=1"
+    set "_ST_LINE=%%S"
+    if /i not "!_ST_LINE:~3!"=="storage/backups/" if /i not "!_ST_LINE:~3!"=="setup/setup_launch_log.txt" if /i not "!_ST_LINE:~3!"=="setup/patch_update_log.txt" (
+        if "!IS_DIRTY!"=="0" (
+            echo [ERROR] Local modifications or untracked files detected:
+            set "IS_DIRTY=1"
+        )
+        echo         %%S
+        echo [%date% %time%] DIRTY: %%S >> "%LOG_FILE%"
     )
-    echo         %%S
-    echo [%date% %time%] DIRTY: %%S >> "%LOG_FILE%"
 )
 if "%IS_DIRTY%"=="1" (
     popd
@@ -140,10 +144,10 @@ if "%LOCAL_HASH%"=="%REMOTE_HASH%" (
     popd
     echo.
     echo ============================================================================
-    echo   System is already up to date (%APPROVED_BRANCH% @ %LOCAL_HASH%).
+    echo   System is already up to date ^(%APPROVED_BRANCH% @ %LOCAL_HASH%^).
     echo ============================================================================
     call :Log "[OK] Already up to date. No update steps needed."
-    pause
+    if not "%SQ_NO_PAUSE%"=="1" pause
     exit /b 0
 )
 
@@ -323,12 +327,13 @@ echo   New Commit   : %REMOTE_HASH%
 echo   Backup Path  : %BACKUP_ROOT%
 echo   Log File     : %LOG_FILE%
 echo ============================================================================
-pause
+if not "%SQ_NO_PAUSE%"=="1" pause
 exit /b 0
 
 :Log
-echo %~1
-echo [%date% %time%] %~1 >> "%LOG_FILE%"
+set "_LOG_MSG=%~1"
+echo !_LOG_MSG!
+echo [%date% %time%] !_LOG_MSG! >> "%LOG_FILE%"
 goto :eof
 
 :FailStep
@@ -337,13 +342,13 @@ set "F_MSG=%~2"
 set "F_CODE=%~3"
 echo.
 echo ============================================================================
-echo [FAILED] Step      : %F_STEP%
-echo          Reason    : %F_MSG%
-echo          Exit Code : %F_CODE%
+echo [FAILED] Step      : !F_STEP!
+echo          Reason    : !F_MSG!
+echo          Exit Code : !F_CODE!
 echo          Log File  : %LOG_FILE%
 if not "%BACKUP_ROOT%"=="" echo          Backup    : %BACKUP_ROOT%
 echo ============================================================================
-echo [%date% %time%] [FAILED] Step=%F_STEP% ExitCode=%F_CODE% Reason=%F_MSG% >> "%LOG_FILE%"
+echo [%date% %time%] [FAILED] Step=!F_STEP! ExitCode=!F_CODE! Reason=!F_MSG! >> "%LOG_FILE%"
 if not "%BACKUP_ROOT%"=="" copy /y "%LOG_FILE%" "%BACKUP_ROOT%\operation.log" >nul 2>&1
-pause
+if not "%SQ_NO_PAUSE%"=="1" pause
 goto :eof

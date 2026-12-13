@@ -39,6 +39,11 @@ REM ═══ اكتشاف PHP ═══
 echo.
 echo [2/6] Detecting PHP...
 set "PHP_PATH="
+if exist "%~dp0..\helpers\patch_helper.ps1" (
+    for /f "delims=" %%P in ('powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0..\helpers\patch_helper.ps1" -Action detect-php 2^>nul') do set "PHP_PATH=%%P"
+)
+if not "%PHP_PATH%"=="" goto :php_found
+
 where php >nul 2>&1
 if %errorLevel% equ 0 (
     for /f "delims=" %%i in ('where php 2^>nul') do (
@@ -61,6 +66,15 @@ exit /b 1
 :php_found
 echo       OK - %PHP_PATH%
 
+set "DB_HOST=127.0.0.1"
+set "DB_PORT=3306"
+if exist "%~dp0..\helpers\db_helper.php" if exist "%PROJECT_PATH%\.env" (
+    for /f "tokens=1,* delims==" %%A in ('"%PHP_PATH%" "%~dp0..\helpers\db_helper.php" get-safe-info "%PROJECT_PATH%" 2^>nul') do (
+        if /i "%%A"=="DB_HOST" if not "%%B"=="" set "DB_HOST=%%B"
+        if /i "%%A"=="DB_PORT" if not "%%B"=="" set "DB_PORT=%%B"
+    )
+)
+
 REM ═══ إنشاء ملفات Worker ═══
 echo.
 echo [3/6] Creating worker scripts...
@@ -75,7 +89,7 @@ echo cd /d "%PROJECT_PATH%"
 echo.
 echo :wait_mysql
 echo ping -n 4 127.0.0.1 ^>nul
-echo "%PHP_PATH%" -r "exit(@fsockopen('127.0.0.1', 3306) ? 0 : 1);" 2^>nul
+echo "%PHP_PATH%" -r "exit(@fsockopen('%DB_HOST%', %DB_PORT%) ? 0 : 1);" 2^>nul
 echo if errorlevel 1 goto wait_mysql
 echo.
 echo :loop

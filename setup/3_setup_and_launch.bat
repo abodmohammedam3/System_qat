@@ -1,7 +1,7 @@
 @echo off
 setlocal EnableExtensions EnableDelayedExpansion
 chcp 65001 >nul
-title System_qat - Smart Setup & Launcher
+title System_qat - Smart Setup ^& Launcher
 
 set "TOOL_VERSION=2.0.0"
 set "APP_PORT=8000"
@@ -14,7 +14,7 @@ set "STEP_NAME=Initialization"
 echo ============================================================================
 echo   System_qat - Smart Setup ^& Launcher (v%TOOL_VERSION%)
 echo ============================================================================
-echo [%date% %time%] System_qat Setup & Launcher v%TOOL_VERSION% started > "%LOG_FILE%"
+echo [%date% %time%] System_qat Setup ^& Launcher v%TOOL_VERSION% started > "%LOG_FILE%"
 
 if not exist "%HELPERS_DIR%\db_helper.php" (
     call :FailStep "Helper Check" "Missing helpers\db_helper.php" 1
@@ -53,7 +53,8 @@ if "%PHP_EXE%"=="" (
     call :FailStep "%STEP_NAME%" "PHP 8.2+ not found. Install Laragon or XAMPP with PHP 8.2+." 1
     exit /b 1
 )
-for /f "delims=" %%O in ('"%PHP_EXE%" "%HELPERS_DIR%\db_helper.php" check-php "%PROJECT_DIR%" 2^>^&1') do set "PHP_CHECK_OUT=%%O"
+ver >nul
+for /f "delims=" %%O in ('""%PHP_EXE%" "%HELPERS_DIR%\db_helper.php" check-php "%PROJECT_DIR%" 2^>^&1"') do set "PHP_CHECK_OUT=%%O"
 set "RC=!errorlevel!"
 if !RC! neq 0 (
     call :FailStep "%STEP_NAME%" "!PHP_CHECK_OUT!" !RC!
@@ -84,12 +85,29 @@ if not exist ".env" (
         call :FailStep "%STEP_NAME%" "Failed to copy .env.example to .env." !RC!
         exit /b 1
     )
-    call :Log "[OK] Created .env from .env.example. Please verify DB settings inside .env."
+    set "INPUT_DB_USER=%SQ_DB_USER%"
+    set "INPUT_DB_PASS=%SQ_DB_PASS%"
+    if "!INPUT_DB_USER!"=="" (
+        echo.
+        echo [CONFIG] Initial local .env setup:
+        set /p "INPUT_DB_USER=         MySQL Username [Enter for root]: "
+        if "!INPUT_DB_USER!"=="" set "INPUT_DB_USER=root"
+        set /p "INPUT_DB_PASS=         MySQL Password [Enter for empty]: "
+    )
+    "%PHP_EXE%" "%HELPERS_DIR%\db_helper.php" init-local-env "%PROJECT_DIR%" "!INPUT_DB_USER!" "!INPUT_DB_PASS!" "%APP_PORT%" >> "%LOG_FILE%" 2>&1
+    set "RC=!errorlevel!"
+    if !RC! neq 0 (
+        popd
+        call :FailStep "%STEP_NAME%" "Failed to configure local .env settings." !RC!
+        exit /b 1
+    )
+    call :Log "[OK] Created and configured .env for local HTTP (%APP_PORT%)."
 ) else (
     call :Log "[OK] Existing .env preserved (not modified)."
 )
 
-for /f "tokens=1,* delims==" %%A in ('"%PHP_EXE%" "%HELPERS_DIR%\db_helper.php" get-safe-info "%PROJECT_DIR%" 2^>nul') do set "%%A=%%B"
+ver >nul
+for /f "tokens=1,* delims==" %%A in ('""%PHP_EXE%" "%HELPERS_DIR%\db_helper.php" get-safe-info "%PROJECT_DIR%" 2^>nul"') do set "%%A=%%B"
 set "RC=!errorlevel!"
 if !RC! neq 0 (
     popd
@@ -199,7 +217,8 @@ call :Log "[OK] MySQL server connection verified."
 
 :: --- 9. Inspect Database State (Fresh vs Existing) ---
 set "STEP_NAME=Inspect Database State"
-for /f "tokens=1,* delims==" %%A in ('"%PHP_EXE%" "%HELPERS_DIR%\db_helper.php" inspect-db "%PROJECT_DIR%" 2^>nul') do set "%%A=%%B"
+ver >nul
+for /f "tokens=1,* delims==" %%A in ('""%PHP_EXE%" "%HELPERS_DIR%\db_helper.php" inspect-db "%PROJECT_DIR%" 2^>nul"') do set "%%A=%%B"
 set "RC=!errorlevel!"
 if !RC! neq 0 (
     popd
@@ -209,7 +228,7 @@ if !RC! neq 0 (
 call :Log "[INFO] DB_STATE=%DB_STATE% | TABLE_COUNT=%TABLE_COUNT% | HAS_MIGRATIONS=%HAS_MIGRATIONS%"
 
 if "%DB_STATE%"=="NOT_EXISTS" (
-    echo [INFO] Database '%DB_DATABASE%' does not exist. Attempting to create (utf8mb4)...
+    echo [INFO] Database '%DB_DATABASE%' does not exist. Attempting to create ^(utf8mb4^)...
     "%PHP_EXE%" "%HELPERS_DIR%\db_helper.php" create-db "%PROJECT_DIR%" >> "%LOG_FILE%" 2>&1
     set "RC=!errorlevel!"
     if !RC! neq 0 (
@@ -223,17 +242,27 @@ if "%DB_STATE%"=="NOT_EXISTS" (
 
 if "%DB_STATE%"=="EMPTY" (
     echo.
-    echo [CONFIRM] Database '%DB_DATABASE%' is empty (Fresh Installation).
+    echo [CONFIRM] Database '%DB_DATABASE%' is empty ^(Fresh Installation^).
     echo           Running Seeders will insert initial system roles/admin account.
     set /p "RUN_SEED=Run migrations WITH Seeders? (Y/N): "
     if /i "!RUN_SEED!"=="Y" (
         set "STEP_NAME=Fresh Migrate and Seed"
-        "%PHP_EXE%" artisan migrate --seed --force >> "%LOG_FILE%" 2>&1
+        "%PHP_EXE%" artisan migrate --force >> "%LOG_FILE%" 2>&1
+        set "RC=!errorlevel!"
+        if !RC! neq 0 (
+            popd
+            call :FailStep "!STEP_NAME!" "Migration failed." !RC!
+            exit /b 1
+        )
+        echo.
+        echo [INFO] Running Seeders ^(save the generated admin password below if displayed^):
+        "%PHP_EXE%" artisan db:seed --force
+        set "RC=!errorlevel!"
     ) else (
         set "STEP_NAME=Fresh Migrate Only"
         "%PHP_EXE%" artisan migrate --force >> "%LOG_FILE%" 2>&1
+        set "RC=!errorlevel!"
     )
-    set "RC=!errorlevel!"
     if !RC! neq 0 (
         popd
         call :FailStep "!STEP_NAME!" "Migration failed." !RC!
@@ -241,7 +270,7 @@ if "%DB_STATE%"=="EMPTY" (
     )
     call :Log "[OK] !STEP_NAME! completed."
 ) else (
-    echo [INFO] Existing database detected (%TABLE_COUNT% tables). Seeders DISABLED for safety.
+    echo [INFO] Existing database detected ^(%TABLE_COUNT% tables^). Seeders DISABLED for safety.
     set "STEP_NAME=Existing DB Migration"
     "%PHP_EXE%" artisan migrate --force >> "%LOG_FILE%" 2>&1
     set "RC=!errorlevel!"
@@ -303,19 +332,22 @@ if !RC! neq 0 (
 call :Log "[OK] HTTP health check passed at %LAUNCH_URL%"
 
 popd
-start "" "%LAUNCH_URL%"
+if not "%SQ_NO_OPEN_BROWSER%"=="1" start "" "%LAUNCH_URL%"
 
 echo.
 echo ============================================================================
 echo   SUCCESS: System_qat is running and verified at %LAUNCH_URL%
 echo   Log File: %LOG_FILE%
+echo   Note: To enable automatic background backups, run:
+echo         setup\worker\install-backup-worker.bat (as Administrator)
 echo ============================================================================
-pause
+if not "%SQ_NO_PAUSE%"=="1" pause
 exit /b 0
 
 :Log
-echo %~1
-echo [%date% %time%] %~1 >> "%LOG_FILE%"
+set "_LOG_MSG=%~1"
+echo !_LOG_MSG!
+echo [%date% %time%] !_LOG_MSG! >> "%LOG_FILE%"
 goto :eof
 
 :FailStep
@@ -324,11 +356,11 @@ set "F_MSG=%~2"
 set "F_CODE=%~3"
 echo.
 echo ============================================================================
-echo [FAILED] Step      : %F_STEP%
-echo          Reason    : %F_MSG%
-echo          Exit Code : %F_CODE%
+echo [FAILED] Step      : !F_STEP!
+echo          Reason    : !F_MSG!
+echo          Exit Code : !F_CODE!
 echo          Log File  : %LOG_FILE%
 echo ============================================================================
-echo [%date% %time%] [FAILED] Step=%F_STEP% ExitCode=%F_CODE% Reason=%F_MSG% >> "%LOG_FILE%"
-pause
+echo [%date% %time%] [FAILED] Step=!F_STEP! ExitCode=!F_CODE! Reason=!F_MSG! >> "%LOG_FILE%"
+if not "%SQ_NO_PAUSE%"=="1" pause
 goto :eof

@@ -69,7 +69,8 @@ if "%PHP_EXE%"=="" (
     call :FailStep "%STEP_NAME%" "PHP 8.2+ not found on this machine." 1
     exit /b 1
 )
-for /f "delims=" %%O in ('"%PHP_EXE%" "%HELPERS_DIR%\db_helper.php" check-php "%PROJECT_DIR%" 2^>^&1') do (
+ver >nul
+for /f "delims=" %%O in ('""%PHP_EXE%" "%HELPERS_DIR%\db_helper.php" check-php "%PROJECT_DIR%" 2^>^&1"') do (
     set "PHP_CHECK_OUT=%%O"
 )
 set "RC=!errorlevel!"
@@ -95,7 +96,8 @@ if not exist "%PROJECT_DIR%\.env" (
     call :FailStep "%STEP_NAME%" ".env file is missing in %PROJECT_DIR%" 1
     exit /b 1
 )
-for /f "tokens=1,* delims==" %%A in ('"%PHP_EXE%" "%HELPERS_DIR%\db_helper.php" get-safe-info "%PROJECT_DIR%" 2^>nul') do (
+ver >nul
+for /f "tokens=1,* delims==" %%A in ('""%PHP_EXE%" "%HELPERS_DIR%\db_helper.php" get-safe-info "%PROJECT_DIR%" 2^>nul"') do (
     set "%%A=%%B"
 )
 set "RC=!errorlevel!"
@@ -235,13 +237,14 @@ echo   Operation ID : %OP_ID%
 echo   Backup Path  : %BACKUP_ROOT%
 echo   Log File     : %LOG_FILE%
 echo ============================================================================
-pause
+if not "%SQ_NO_PAUSE%"=="1" pause
 exit /b 0
 
 :: ============================================================================
 :Log
-echo %~1
-echo [%date% %time%] %~1 >> "%LOG_FILE%"
+set "_LOG_MSG=%~1"
+echo !_LOG_MSG!
+echo [%date% %time%] !_LOG_MSG! >> "%LOG_FILE%"
 goto :eof
 
 :FailStep
@@ -250,13 +253,13 @@ set "F_MSG=%~2"
 set "F_CODE=%~3"
 echo.
 echo ============================================================================
-echo [FAILED] Step      : %F_STEP%
-echo          Reason    : %F_MSG%
-echo          Exit Code : %F_CODE%
+echo [FAILED] Step      : !F_STEP!
+echo          Reason    : !F_MSG!
+echo          Exit Code : !F_CODE!
 echo          Log File  : %LOG_FILE%
 if not "%BACKUP_ROOT%"=="" echo          Backup    : %BACKUP_ROOT%
 echo ============================================================================
-echo [%date% %time%] [FAILED] Step=%F_STEP% ExitCode=%F_CODE% Reason=%F_MSG% >> "%LOG_FILE%"
+echo [%date% %time%] [FAILED] Step=!F_STEP! ExitCode=!F_CODE! Reason=!F_MSG! >> "%LOG_FILE%"
 if not "%BACKUP_ROOT%"=="" copy /y "%LOG_FILE%" "%BACKUP_ROOT%\operation.log" >nul 2>&1
-pause
+if not "%SQ_NO_PAUSE%"=="1" pause
 goto :eof

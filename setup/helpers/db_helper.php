@@ -74,7 +74,7 @@ function getDbConfig(string $projectDir): array
         'host' => $env['DB_HOST'] ?? '127.0.0.1',
         'port' => $env['DB_PORT'] ?? '3306',
         'database' => $env['DB_DATABASE'] ?? '',
-        'username' => $env['DB_USERNAME'] ?? 'root',
+        'username' => ($env['DB_USERNAME'] ?? '') !== '' ? $env['DB_USERNAME'] : 'root',
         'password' => $env['DB_PASSWORD'] ?? '',
         'app_url' => $env['APP_URL'] ?? 'http://127.0.0.1:8000',
         'app_key' => $env['APP_KEY'] ?? '',
@@ -111,6 +111,64 @@ switch ($cmd) {
             exit(11);
         }
         echo 'PHP_VERSION=' . PHP_VERSION . "\n";
+        exit(0);
+
+    case 'init-local-env':
+        $envPath = $projectDir . DIRECTORY_SEPARATOR . '.env';
+        if (!is_file($envPath)) {
+            fwrite(STDERR, ".env not found in $projectDir\n");
+            exit(15);
+        }
+        $dbUser = ($argv[3] ?? '') !== '' ? $argv[3] : 'root';
+        $dbPass = $argv[4] ?? '';
+        $appPort = ($argv[5] ?? '') !== '' ? $argv[5] : '8000';
+
+        $formatEnvVal = static function (string $val): string {
+            if ($val === '') {
+                return '';
+            }
+            if (preg_match('/[\s#"\'\\\\$]/', $val)) {
+                return '"' . str_replace(['\\', '"'], ['\\\\', '\\"'], $val) . '"';
+            }
+            return $val;
+        };
+
+        $updates = [
+            'APP_URL' => 'http://127.0.0.1:' . $appPort,
+            'APP_FORCE_HTTPS' => 'false',
+            'SESSION_SECURE_COOKIE' => 'false',
+            'DB_USERNAME' => $dbUser,
+            'DB_PASSWORD' => $dbPass,
+        ];
+
+        $lines = file($envPath, FILE_IGNORE_NEW_LINES);
+        if ($lines === false) {
+            fwrite(STDERR, "Failed to read .env\n");
+            exit(16);
+        }
+        $seen = [];
+        foreach ($lines as $idx => $line) {
+            $trimmed = trim($line);
+            if ($trimmed === '' || str_starts_with($trimmed, '#')) {
+                continue;
+            }
+            $eqPos = strpos($trimmed, '=');
+            if ($eqPos === false) {
+                continue;
+            }
+            $key = trim(substr($trimmed, 0, $eqPos));
+            if (array_key_exists($key, $updates)) {
+                $lines[$idx] = $key . '=' . $formatEnvVal($updates[$key]);
+                $seen[$key] = true;
+            }
+        }
+        foreach ($updates as $key => $val) {
+            if (!isset($seen[$key])) {
+                $lines[] = $key . '=' . $formatEnvVal($val);
+            }
+        }
+        file_put_contents($envPath, implode("\n", $lines) . "\n");
+        echo "LOCAL_ENV_INITIALIZED\n";
         exit(0);
 
     case 'get-safe-info':
