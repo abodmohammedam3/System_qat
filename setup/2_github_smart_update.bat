@@ -4,10 +4,12 @@ chcp 65001 >nul
 title System_qat - Smart GitHub Updater
 
 set "TOOL_VERSION=2.0.0"
-set "APPROVED_BRANCH=review"
+set "APPROVED_BRANCH=update"
 set "SCRIPT_DIR=%~dp0"
 if "%SCRIPT_DIR:~-1%"=="\" set "SCRIPT_DIR=%SCRIPT_DIR:~0,-1%"
 set "HELPERS_DIR=%SCRIPT_DIR%\helpers"
+if exist "%SCRIPT_DIR%\update_config.ini" for /f "usebackq tokens=1,2 delims==" %%A in ("%SCRIPT_DIR%\update_config.ini") do if /i "%%A"=="Branch" set "APPROVED_BRANCH=%%B"
+if "%APPROVED_BRANCH%"=="" set "APPROVED_BRANCH=update"
 set "LOG_FILE=%TEMP%\system_qat_github_update.log"
 set "STEP_NAME=Initialization"
 

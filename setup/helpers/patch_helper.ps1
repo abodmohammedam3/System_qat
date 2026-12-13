@@ -119,15 +119,31 @@ switch ($Action) {
 
     "detect-project" {
         $drives = Get-PSDrive -PSProvider FileSystem | Select-Object -ExpandProperty Root
+        $subBases = @("xampp\htdocs", "laragon\www", "wamp64\www", "wamp\www", "inetpub\wwwroot", "www", "htdocs", "Laravel", "Projects", "projects", "Work", "work", "Dev", "dev", "")
+
+        function Test-ProjectDir([string]$dir) {
+            return ((Test-Path (Join-Path $dir "artisan")) -and (Test-Path (Join-Path $dir "composer.json")))
+        }
+
+        # Pass 1: <drive>\<common root>\System_qat
         foreach ($root in $drives) {
             $drive = $root.TrimEnd('\')
-            foreach ($base in @("$drive\laragon\www", "$drive\xampp\htdocs", "$drive\wamp64\www", "$drive\wamp\www", "$drive")) {
-                if (Test-Path $base) {
-                    $direct = Join-Path $base "System_qat"
-                    if ((Test-Path (Join-Path $direct "artisan")) -and (Test-Path (Join-Path $direct "composer.json"))) {
-                        Write-Output $direct
-                        exit 0
-                    }
+            foreach ($b in $subBases) {
+                $base = if ($b -eq "") { $drive } else { Join-Path $drive $b }
+                if (-not (Test-Path $base)) { continue }
+                $direct = Join-Path $base "System_qat"
+                if (Test-ProjectDir $direct) { Write-Output $direct; exit 0 }
+            }
+        }
+
+        # Pass 2: one folder deeper, name contains "system" (e.g. C:\Laravel\System_qat\System_qat)
+        foreach ($root in $drives) {
+            $drive = $root.TrimEnd('\')
+            foreach ($b in $subBases) {
+                $base = if ($b -eq "") { continue } else { Join-Path $drive $b }
+                if (-not (Test-Path $base)) { continue }
+                foreach ($child in (Get-ChildItem -Path $base -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -like "*ystem*" })) {
+                    if (Test-ProjectDir $child.FullName) { Write-Output $child.FullName; exit 0 }
                 }
             }
         }

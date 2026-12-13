@@ -1,0 +1,9 @@
+# System_qat - GitHub update settings
+# اسم المستودع بصيغة owner/repo (بدون https وبدون .git)
+Repo=abodmohammedam3/System_qat
+
+# الفرع المعتمد للتحديثات. البوت يقرأ من هذا الفرع فقط.
+Branch=update
+
+# لا تكتب أي كلمة مرور في هذا الملف.
+# للمستودع الخاص: ضع رمز GitHub في ملف setup\update_token.txt وحده.

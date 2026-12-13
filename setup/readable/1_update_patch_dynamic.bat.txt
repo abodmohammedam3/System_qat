@@ -146,6 +146,31 @@ if !RC! neq 0 (
 )
 call :Log "[OK] Patch validated and existing files backed up with manifest.json"
 
+:: --- 8b. Syntax check every patched PHP file BEFORE touching the project ---
+set "STEP_NAME=Patch PHP Syntax Check"
+powershell -NoProfile -ExecutionPolicy Bypass -File "%HELPERS_DIR%\install_helper.ps1" -Action php-lint -PatchDir "%PATCH_DIR%" -PhpExe "%PHP_EXE%" >> "%LOG_FILE%" 2>&1
+set "RC=!errorlevel!"
+if !RC! neq 0 (
+    call :FailStep "%STEP_NAME%" "A patched PHP file has a syntax error. Nothing was copied." !RC!
+    exit /b 1
+)
+call :Log "[OK] Patched PHP files pass php -l."
+
+:: --- 8c. Refuse a Composer change that cannot be installed ---
+set "STEP_NAME=Check Composer Changes"
+set "NEED_COMPOSER=0"
+if exist "%PATCH_DIR%\composer.lock" set "NEED_COMPOSER=1"
+if exist "%PATCH_DIR%\composer.json" set "NEED_COMPOSER=1"
+if "%NEED_COMPOSER%"=="1" (
+    set "COMPOSER_EXE="
+    for /f "delims=" %%C in ('powershell -NoProfile -ExecutionPolicy Bypass -File "%HELPERS_DIR%\patch_helper.ps1" -Action detect-tool -PatchDir composer 2^>nul') do set "COMPOSER_EXE=%%C"
+    if "!COMPOSER_EXE!"=="" if not exist "%PROJECT_DIR%\composer.phar" (
+        call :FailStep "%STEP_NAME%" "The patch changes Composer dependencies, but Composer was not found on this computer." 1
+        exit /b 1
+    )
+    call :Log "[INFO] Patch contains Composer changes. composer install will run after the copy."
+)
+
 :: --- 9. Enter Maintenance Mode ---
 set "STEP_NAME=Enter Maintenance Mode"
 pushd "%PROJECT_DIR%"
@@ -173,6 +198,45 @@ if !RC! GEQ 8 (
     exit /b 1
 )
 call :Log "[OK] Patch files copied (robocopy exit code !RC!)."
+
+:: --- 10b. Delete files that the patch removed or renamed ---
+set "STEP_NAME=Apply Patch Deletions"
+set "DELETION_LIST="
+if exist "%SCRIPT_DIR%\patch_deleted.txt" set "DELETION_LIST=%SCRIPT_DIR%\patch_deleted.txt"
+if "!DELETION_LIST!"=="" if exist "%PATCH_DIR%\patch_deleted.txt" set "DELETION_LIST=%PATCH_DIR%\patch_deleted.txt"
+if not "!DELETION_LIST!"=="" (
+    echo [INFO] Removing files listed in patch_deleted.txt...
+    powershell -NoProfile -ExecutionPolicy Bypass -File "%HELPERS_DIR%\install_helper.ps1" -Action apply-deletions -ProjectDir "%PROJECT_DIR%" -ListFile "!DELETION_LIST!" -BackupDir "%BACKUP_ROOT%" >> "%LOG_FILE%" 2>&1
+    set "RC=!errorlevel!"
+    if !RC! neq 0 (
+        powershell -NoProfile -ExecutionPolicy Bypass -File "%HELPERS_DIR%\patch_helper.ps1" -Action rollback-files -ProjectDir "%PROJECT_DIR%" -BackupDir "%BACKUP_ROOT%" >> "%LOG_FILE%" 2>&1
+        "%PHP_EXE%" artisan up >> "%LOG_FILE%" 2>&1
+        popd
+        call :FailStep "%STEP_NAME%" "Deletion list rejected (protected path or unsafe entry). Original files restored." !RC!
+        exit /b 1
+    )
+    call :Log "[OK] Deletion list applied."
+) else (
+    call :Log "[INFO] No patch_deleted.txt in the patch. Nothing to delete."
+)
+
+:: --- 10c. Composer install when the patch changes dependencies ---
+if "%NEED_COMPOSER%"=="1" (
+    set "STEP_NAME=Composer Install"
+    echo [INFO] Installing updated PHP dependencies...
+    if not "!COMPOSER_EXE!"=="" (
+        call "!COMPOSER_EXE!" install --no-dev --prefer-dist --optimize-autoloader --no-interaction >> "%LOG_FILE%" 2>&1
+    ) else (
+        "%PHP_EXE%" "%PROJECT_DIR%\composer.phar" install --no-dev --prefer-dist --optimize-autoloader --no-interaction >> "%LOG_FILE%" 2>&1
+    )
+    set "RC=!errorlevel!"
+    if !RC! neq 0 (
+        popd
+        call :FailStep "%STEP_NAME%" "Composer install failed. App left in maintenance mode. Backup: %BACKUP_ROOT%" !RC!
+        exit /b 1
+    )
+    call :Log "[OK] Composer dependencies updated."
+)
 
 :: --- 11. Run Database Migrations ---
 set "STEP_NAME=Database Migration"
@@ -202,7 +266,8 @@ for %%C in ("optimize:clear" "config:cache" "route:cache" "view:cache") do (
         exit /b 1
     )
 )
-call :Log "[OK] All Laravel caches refreshed."
+"%PHP_EXE%" artisan queue:restart >> "%LOG_FILE%" 2>&1
+call :Log "[OK] All Laravel caches refreshed and queue worker restart signalled."
 
 :: --- 13. Post-Update Application Health Check ---
 set "STEP_NAME=Post-Update Health Check"
@@ -225,8 +290,20 @@ if !RC! neq 0 (
     exit /b 1
 )
 set "IN_MAINTENANCE=0"
+
+:: --- 14b. HTTP check (only when a local server is already running) ---
+powershell -NoProfile -ExecutionPolicy Bypass -File "%HELPERS_DIR%\patch_helper.ps1" -Action http-health-check -Url "%APP_URL%" >> "%LOG_FILE%" 2>&1
+if errorlevel 1 (
+    call :Log "[WARN] No local server answered at %APP_URL%. Start it with setup\System_qat_Launcher.bat to confirm the page loads."
+) else (
+    call :Log "[OK] Local server answered at %APP_URL%"
+)
+
 popd
 call :Log "[OK] Maintenance mode disabled."
+
+:: --- 14c. Record the installed version for the patch builder ---
+powershell -NoProfile -ExecutionPolicy Bypass -File "%HELPERS_DIR%\install_helper.ps1" -Action write-version -ProjectDir "%PROJECT_DIR%" -Version "%TOOL_VERSION%" -SourceRef "patch:%OP_ID%" >> "%LOG_FILE%" 2>&1
 
 copy /y "%LOG_FILE%" "%BACKUP_ROOT%\operation.log" >nul 2>&1
 

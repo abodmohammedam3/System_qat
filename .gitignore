@@ -38,3 +38,14 @@ yarn-error.log
 *.sql
 /database/bac/
 /phpunit.result.cache
+
+# أدوات التحديث المحلية — ليست جزءاً من التطبيق
+/setup/dist_updates/
+/setup/patch/
+/setup/installers/*.exe
+/setup/.patch_base.txt
+/setup/update_token.txt
+/setup/*.zip
+/setup/install_log.txt
+/setup/setup_launch_log.txt
+/setup/patch_update_log.txt
