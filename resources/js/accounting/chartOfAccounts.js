@@ -155,6 +155,7 @@
 
         let formMode = 'add';
         let editingAccountId = null;
+        let selectedAccountId = null;
         let deletingAccountId = null;
         let accounts = [];
         let currentPage = 1;
@@ -2069,6 +2070,10 @@ function isExternalAccount(account) {
                 const row = createAccountRow(account);
                 if (!row) return;
 
+                if (selectedAccountId !== null && String(account.accountID) === String(selectedAccountId)) {
+                    row.classList.add('table-primary', 'account-selected');
+                }
+
                 const numberElement = row.querySelector('.account-row-number');
                 if (numberElement) {
                     numberElement.textContent = String(start + index + 1);
@@ -2089,6 +2094,15 @@ function isExternalAccount(account) {
         // =================================================
 
         accountsTreeBody?.addEventListener('click', function (event) {
+            const row = event.target.closest('.account-tree-row');
+            if (row && row.dataset.id) {
+                selectedAccountId = row.dataset.id;
+                accountsTreeBody.querySelectorAll('.account-tree-row').forEach(function (r) {
+                    r.classList.toggle('table-primary', r === row);
+                    r.classList.toggle('account-selected', r === row);
+                });
+            }
+
             const toggle = event.target.closest('.account-tree-toggle');
             if (toggle) {
                 toggleAccountTree(toggle.dataset.id);

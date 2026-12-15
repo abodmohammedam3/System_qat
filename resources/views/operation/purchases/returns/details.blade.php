@@ -25,7 +25,7 @@
                     <th style="width:11%;">سعر الشراء</th>
                     <th style="width:11%;">الكمية المتاحة</th>
                     <th style="width:11%;">كمية المرتجع</th>
-                    <th style="width:8%;">الخصم</th>
+                    <th style="width:8%;">الخصم السطري</th>
                     <th style="width:12%;">الإجمالي</th>
                     <th style="width:6%;">إجراء</th>
                 </tr>

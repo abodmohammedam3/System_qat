@@ -49,8 +49,7 @@
                         <th class="fw-semibold">النوع</th>
                         <th class="fw-semibold">الوحدة</th>
                         <th class="fw-semibold">الرمز</th>
-                        <th class="text-end fw-semibold" dir="ltr">الكمية</th>
-                        <th class="text-end fw-semibold" dir="ltr">المتبقي</th>
+                        <th class="text-end fw-semibold" dir="ltr">الرصيد</th>
                         <th class="text-end fw-semibold" dir="ltr">تكلفة الوحدة</th>
                         <th class="text-end fw-semibold" dir="ltr">سعر بيع الوحدة</th>
                     </tr>

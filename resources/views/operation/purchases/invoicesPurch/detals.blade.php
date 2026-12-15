@@ -36,7 +36,7 @@
                     <th style="width: 12%;">الوحدة</th>
                     <th style="width: 12%;">الكمية</th>
                     <th style="width: 11%;">سعر الوحدة</th>
-                    <th style="width: 10%;">الخصم</th>
+                    <th style="width: 10%;">الخصم السطري</th>
                     <th style="width: 12%;">الإجمالي</th>
                     <th style="width: 7%;">إجراء</th>
                 </tr>

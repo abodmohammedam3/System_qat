@@ -576,7 +576,6 @@ document.addEventListener('DOMContentLoaded', () => {
                 <td>${escapeHtml(item.type_name || '—')}</td>
                 <td>${escapeHtml(item.unit_name || '—')}</td>
                 <td class="small text-muted">${escapeHtml(item.code || '—')}</td>
-                <td class="text-end" dir="ltr">${fmt(item.quantity, 3)}</td>
                 <td class="text-end fw-semibold ${remaining <= 0 ? 'text-danger' : 'text-success'}" dir="ltr">
                     ${fmt(remaining, 3)}
                 </td>

@@ -157,7 +157,7 @@ const LookupConfigs = {
 const lookupEndpointMap = {
     supplier:     '/setting/suppliers/search',
     customer:     '/setting/customers/search',
-    currency:     '/setting/accounting/coins/list',
+    currency:     '/setting/accounting/coins/list?active_only=1',
     warehouse:    '/setting/inventory/warehouses/list',
     item:         '/setting/inventory/items/search',
     type:         '/setting/inventory/types/list',

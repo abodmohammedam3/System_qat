@@ -265,14 +265,14 @@
                         </div>
 
 
-                        {{-- 8 - يقبل عليه العمليات --}}
+                        {{-- 8 - نوع الحساب (قابل للحركة) --}}
                         <div class="col-md-6">
 
                             <label
                                 for="isPostable"
                                 class="form-label"
                             >
-                                يقبل عليه العمليات
+                                نوع الحساب
                             </label>
 
                             <select

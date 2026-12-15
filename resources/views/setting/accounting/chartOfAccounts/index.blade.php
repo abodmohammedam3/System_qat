@@ -5,6 +5,16 @@
 
 @section('content')
 
+    <style>
+        #accountsTreeBody tr.account-selected > td {
+            background-color: #cfe2ff !important;
+            font-weight: 600;
+        }
+        #accountsTreeBody tr.account-tree-row {
+            cursor: pointer;
+        }
+    </style>
+
     {{-- ========================================================= --}}
     {{-- رأس الصفحة --}}
     {{-- ========================================================= --}}

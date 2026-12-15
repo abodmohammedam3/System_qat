@@ -21,7 +21,14 @@ class CoinController extends Controller
 
     public function list(Request $request)
     {
-        $coins = Coin::orderBy('coinsID', 'asc')->get();
+        $query = Coin::orderBy('coinsID', 'asc');
+
+        // العملات المعطلة لا تظهر في قوائم إنشاء مستند جديد فقط
+        if ($request->boolean('active_only')) {
+            $query->where('is_active', 1);
+        }
+
+        $coins = $query->get();
         return response()->json([
             'success' => true,
             'data'    => $coins,
@@ -131,7 +138,31 @@ class CoinController extends Controller
 
         $isSystem = $request->boolean('coinsSystem');
 
+        // الطلب 5: منع تغيير العملة الأساسية عند وجود أي حركة أو بيانات مرتبطة
+        if ($isSystem && ! $coin->coinsSystem) {
+            $blocked = $this->systemCurrencyChangeBlocker();
+            if ($blocked !== null) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'لا يمكن تغيير عملة النظام الأساسية لوجود حركات مرتبطة (' . $blocked . ')',
+                ], 422);
+            }
+        }
+
+        if (! $isSystem && $coin->coinsSystem) {
+            $blocked = $this->systemCurrencyChangeBlocker();
+            if ($blocked !== null) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'لا يمكن إلغاء عملة النظام الأساسية لوجود حركات مرتبطة (' . $blocked . ')',
+                ], 422);
+            }
+        }
+
         DB::transaction(function () use ($request, $coin, $isSystem) {
+            // قفل صفوف العملات يمنع الطلبات المتزامنة من إحداث حالة غير متسقة
+            Coin::where('coinsSystem', 1)->orWhere('coinsID', $coin->coinsID)->lockForUpdate()->get();
+
             if ($isSystem) {
                 Coin::where('coinsID', '!=', $coin->coinsID)
                     ->where('coinsSystem', 1)
@@ -188,6 +219,34 @@ class CoinController extends Controller
         'message' => 'تم حذف العملة بنجاح',
     ]);
 }
+
+    /**
+     * فحص الجداول التشغيلية والمالية الفعلية لوجود أي سجل مرتبط بالعملة.
+     * يرجع اسم أول جدول يحتوي بيانات، أو null إن لم توجد حركات.
+     */
+    private function systemCurrencyChangeBlocker(): ?string
+    {
+        $checks = [
+            'الفواتير'          => ['purchase_invoices', 'coin_id'],
+            'فواتير البيع'      => ['sales_invoices', 'coin_id'],
+            'مرتجعات الشراء'    => ['purchase_returns', 'coin_id'],
+            'مرتجعات المبيع'    => ['sales_returns', 'coin_id'],
+            'سندات القبض'       => ['receipt_vouchers', 'coinsID'],
+            'سندات الصرف'       => ['payment_vouchers', 'coinsID'],
+            'القيود المحاسبية'  => ['journal_entry_lines', 'coinsID'],
+            'الأرصدة الافتتاحية' => ['opening_balances', 'coinsID'],
+            'أرصدة الحسابات'    => ['account_balances', 'coinsID'],
+        ];
+
+        foreach ($checks as $label => [$table, $column]) {
+            if (Schema::hasTable($table) && Schema::hasColumn($table, $column)
+                && DB::table($table)->whereNotNull($column)->exists()) {
+                return $label;
+            }
+        }
+
+        return null;
+    }
 
     public function toggleStatus($id)
     {

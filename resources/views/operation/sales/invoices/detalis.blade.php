@@ -33,10 +33,10 @@
                     <th style="width:9%;">النوع</th>
                     <th style="width:8%;">الرمز</th>
                     <th style="width:9%;">الوحدة</th>
-                    <th style="width:9%;">سعر الوحدة</th>
+                    <th style="width:9%;">سعر البيع</th>
                     <th style="width:11%;">المخزن</th>
                     <th style="width:8%;">العدد</th>
-                    <th style="width:8%;">الخصم</th>
+                    <th style="width:8%;">الخصم السطري</th>
                     <th style="width:10%;">الإجمالي</th>
                     <th style="width:6%;">إجراء</th>
                 </tr>

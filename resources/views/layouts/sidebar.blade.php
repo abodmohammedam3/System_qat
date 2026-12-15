@@ -110,7 +110,7 @@
                     >
                         <span class="d-flex align-items-center gap-3">
                             <i class="bi bi-calculator"></i>
-                            <span>المحاسبة</span>
+                            <span>التهيئة</span>
                         </span>
 
                         <i class="bi bi-chevron-down small"></i>
@@ -189,81 +189,20 @@
                         </div>
                     </div>
 
-                    {{-- ================================================= --}}
-                    {{-- المشتريات --}}
-                    {{-- ================================================= --}}
-                    @php
-                        $isPurchaseSettingsActive =
-                            request()->routeIs('suppliers.*');
-                    @endphp
-
-                    <button
-                        type="button"
-                        class="btn btn-dark w-100 d-flex align-items-center justify-content-between text-end rounded-2 px-3 py-2 border-0"
-                        data-bs-toggle="collapse"
-                        data-bs-target="#purchaseSettingsMenu"
-                        aria-expanded="{{ $isPurchaseSettingsActive ? 'true' : 'false' }}"
-                        aria-controls="purchaseSettingsMenu"
-                    >
-                        <span class="d-flex align-items-center gap-3">
-                            <i class="bi bi-cart-plus"></i>
-                            <span>المشتريات</span>
-                        </span>
-
-                        <i class="bi bi-chevron-down small"></i>
-                    </button>
-
-                    <div
-                        class="collapse {{ $isPurchaseSettingsActive ? 'show' : '' }}"
-                        id="purchaseSettingsMenu"
-                    >
-                        <div class="border-end border-secondary me-3 pe-2">
-
-                            @if(! in_array('suppliers', $hiddenScreenKeys ?? [], true))
+                    {{-- الرعوي — مباشرة تحت الإعدادات --}}
+                    @if(! in_array('suppliers', $hiddenScreenKeys ?? [], true))
 <a
     href="{{ route('suppliers.index') }}"
     class="d-flex align-items-center gap-3 text-decoration-none rounded-2 px-3 py-2
     {{ request()->routeIs('suppliers.*') ? 'bg-success text-white' : 'text-white-50' }}"
 >
     <i class="bi bi-people"></i>
-    <span>الرعية</span>
+    <span>الرعوي</span>
 </a>
 @endif
 
-                        </div>
-                    </div>
-
-                    {{-- ================================================= --}}
-                    {{-- إعدادات المبيعات --}}
-                    {{-- ================================================= --}}
-                    @php
-                        $isSalesSettingsActive =
-                            request()->routeIs('customers.*');
-                    @endphp
-
-                    <button
-                        type="button"
-                        class="btn btn-dark w-100 d-flex align-items-center justify-content-between text-end rounded-2 px-3 py-2 border-0"
-                        data-bs-toggle="collapse"
-                        data-bs-target="#salesSettingsMenu"
-                        aria-expanded="{{ $isSalesSettingsActive ? 'true' : 'false' }}"
-                        aria-controls="salesSettingsMenu"
-                    >
-                        <span class="d-flex align-items-center gap-3">
-                            <i class="bi bi-cart-check"></i>
-                            <span>المبيعات</span>
-                        </span>
-
-                        <i class="bi bi-chevron-down small"></i>
-                    </button>
-
-                    <div
-                        class="collapse {{ $isSalesSettingsActive ? 'show' : '' }}"
-                        id="salesSettingsMenu"
-                    >
-                        <div class="border-end border-secondary me-3 pe-2">
-
-                            @if(! in_array('customers', $hiddenScreenKeys ?? [], true))
+                    {{-- العملاء — مباشرة تحت الإعدادات --}}
+                    @if(! in_array('customers', $hiddenScreenKeys ?? [], true))
 <a
     href="{{ route('customers.index') }}"
     class="d-flex align-items-center gap-3 text-decoration-none rounded-2 px-3 py-2
@@ -273,9 +212,6 @@
     <span>العملاء</span>
 </a>
 @endif
-
-                        </div>
-                    </div>
 
                     {{-- ================================================= --}}
                     {{-- إعدادات المخزون --}}
@@ -298,7 +234,7 @@
                     >
                         <span class="d-flex align-items-center gap-3">
                             <i class="bi bi-box-seam"></i>
-                            <span>المخزون</span>
+                            <span>بيانات الأصناف</span>
                         </span>
 
                         <i class="bi bi-chevron-down small"></i>

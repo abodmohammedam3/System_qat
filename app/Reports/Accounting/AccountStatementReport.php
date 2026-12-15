@@ -25,12 +25,12 @@ class AccountStatementReport implements Report
 
     public function title(): string
     {
-        return 'كشف حساب';
+        return 'حركات العمليات';
     }
 
     public function description(): string
     {
-        return 'حركة عميل أو رعوي مع رصيد أول المدة والرصيد التراكمي';
+        return 'حركات الحسابات مع رصيد أول المدة والرصيد التراكمي';
     }
 
     public function icon(): string
@@ -105,6 +105,7 @@ class AccountStatementReport implements Report
             ['key' => 'doc_number',   'label' => 'رقم المستند',     'type' => 'text'],
             ['key' => 'entry_no',     'label' => 'رقم القيد',       'type' => 'text'],
             ['key' => 'description',  'label' => 'البيان',          'type' => 'text'],
+            ['key' => 'currency',     'label' => 'العملة',          'type' => 'text'],
             ['key' => 'debit',        'label' => 'مدين',            'type' => 'money', 'footer' => 'sum'],
             ['key' => 'credit',       'label' => 'دائن',            'type' => 'money', 'footer' => 'sum'],
             ['key' => 'balance',      'label' => 'الرصيد',          'type' => 'money', 'footer' => 'last'],
@@ -264,7 +265,9 @@ class AccountStatementReport implements Report
                 'je.description2',
                 'journal_entry_lines.localDebit',
                 'journal_entry_lines.localCredit',
-            ]);
+                'journal_entry_lines.coinsID as line_coin_id',
+            ])->leftJoin('coins as line_coin', 'line_coin.coinsID', '=', 'journal_entry_lines.coinsID')
+              ->addSelect('line_coin.coinsCode as line_coin_code');
 
         // ── رصيد أول المدة: مجموع الحركة قبل بداية الفترة ──
         $openingDebit = 0.0;
@@ -365,6 +368,7 @@ class AccountStatementReport implements Report
                     'doc_number' => '',
                     'entry_no' => '',
                     'description' => $isSingle ? '' : $accLabel,
+                    'currency' => '',
                     'debit' => $openD,
                     'credit' => $openC,
                     'balance' => round($balance, 2),
@@ -397,6 +401,7 @@ class AccountStatementReport implements Report
                     'doc_number' => $line->docNumber ?? '',
                     'entry_no' => $line->entryNo ?? '',
                     'description' => $line->description2 ?? '',
+                    'currency' => $line->line_coin_code ?? '',
                     'debit' => $debit,
                     'credit' => $credit,
                     'balance' => round($balance, 2),
@@ -415,6 +420,7 @@ class AccountStatementReport implements Report
                     'doc_number' => '',
                     'entry_no' => '',
                     'description' => 'رصيد ختامي',
+                    'currency' => '',
                     'debit' => round($accDebit, 2),
                     'credit' => round($accCredit, 2),
                     'balance' => round($balance, 2),

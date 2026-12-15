@@ -6,6 +6,7 @@ use App\Reports\Contracts\Report;
 use App\Reports\Accounting\TrialBalanceReport;
 use App\Reports\Accounting\GeneralLedgerReport;
 use App\Reports\Accounting\AccountStatementReport;
+use App\Reports\Accounting\SingleAccountStatementReport;
 use App\Reports\Accounting\ProfitLossReport;
 use App\Reports\Vouchers\VouchersReport;
 use App\Reports\Inventory\ItemLedgerReport;
@@ -34,7 +35,8 @@ class ReportRegistry
     private const REGISTRY = [
         'trial-balance'     => TrialBalanceReport::class,
         'general-ledger'    => GeneralLedgerReport::class,
-        'account-statement' => AccountStatementReport::class,
+        'account-statement'        => AccountStatementReport::class,
+        'single-account-statement' => SingleAccountStatementReport::class,
         'profit-loss'       => ProfitLossReport::class,
         'vouchers'          => VouchersReport::class,
         'item-ledger'       => ItemLedgerReport::class,
