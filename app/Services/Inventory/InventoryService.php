@@ -86,7 +86,7 @@ class InventoryService
 
     public function isAvailable(int $itemId, int $warehouseId, float $qty, ?int $unitId = null): bool
     {
-        return $this->availableQuantity($itemId, $warehouseId, $unitId) >= $qty;
+        return $this->availableQuantity($itemId, $warehouseId, $unitId) + 0.000001 >= $qty;
     }
 
     /**
@@ -351,12 +351,6 @@ class InventoryService
     //   unclassified : لا تشارك في أي تحويل
     // =====================================================
 
-    /**
-     * جرامات الوحدة الواحدة من وحدة قياس معينة.
-     *
-     * @return float|null  null عندما يتعذر التحويل (وحدة غير مصنفة أو
-     *                     وحدة عدّ بلا وزن مُدخل)
-     */
     public function gramsPerUnit(Unit $unit, ?float $pieceWeightGrams): ?float
     {
         if ($unit->isWeight()) {
@@ -374,22 +368,6 @@ class InventoryService
         return null;
     }
 
-    /**
-     * خطة الفرز — الحساب المرجعي (الخادم هو المرجع النهائي).
-     *
-     * كل الكميات تُحوّل إلى الجرام أولاً (وحدة أساسية موحدة)، ثم:
-     *   - إن كانت وحدة الناتج عدّية: تُنتج وحدات كاملة فقط (floor)، ويبقى
-     *     الفائض في وحدة المصدر.
-     *   - إن كانت وحدة الناتج وزنًا: تُنتج الكمية الكاملة (بلا كسور وحدات).
-     *
-     * وتحويل المصدر المستخدم يعود لوحدة المصدر بدقة 6 خانات، والمتبقي
-     * يبقى في المصدر — فلا تُفقد أي كمية ولا يُنتج رصيد سالب.
-     *
-     * @return array{input_grams_per_unit: float, output_grams_per_unit: float,
-     *               source_grams: float, output_quantity: float,
-     *               used_source_quantity: float, remaining_source_quantity: float,
-     *               remaining_grams: float, output_is_discrete: bool}
-     */
     public function buildSortingPlan(array $data): array
     {
         $inputUnitId  = (int) ($data['input_unit_id'] ?? 0);
@@ -447,7 +425,6 @@ class InventoryService
             ]);
         }
 
-        // وزن/مقدار الوحدة الواحدة (يُستخدم عند وجود وحدة عدّ)
         $pieceGrams = null;
         $pieceWeight = $data['piece_weight'] ?? null;
 
@@ -464,7 +441,6 @@ class InventoryService
                 ]);
             }
 
-            // الافتراضي: الجرام (معامل 1) عندما لا تُحدَّد وحدة للمقدار
             $factor = $pieceWeightUnit ? (float) $pieceWeightUnit->conversion_factor : 1.0;
             if ($factor <= 0) $factor = 1.0;
 
@@ -474,9 +450,6 @@ class InventoryService
         $inputGramsPerUnit  = $this->gramsPerUnit($inputUnit, $pieceGrams);
         $outputGramsPerUnit = $this->gramsPerUnit($outputUnit, $pieceGrams);
 
-        /* توافق مع الطلبات القديمة التي تحدّد عدد الوحدات الناتجة صراحةً
-           دون وزن وحدة (النسبة تُشتق منها). الشاشة الجديدة ترسل وزن
-           الوحدة دائمًا، فهذا المسار للنداءات البرمجية القديمة فقط. */
         if ($outputGramsPerUnit === null
             && $inputGramsPerUnit !== null && $inputGramsPerUnit > 0
             && $outputUnit->isCounting()
@@ -496,7 +469,6 @@ class InventoryService
         $maxOutput        = $sourceGrams / $outputGramsPerUnit;
 
         if ($outputIsDiscrete) {
-            // وحدات كاملة فقط — هامش 1e-9 لتفادي أخطاء الأعداد العائمة
             $maxWhole = (float) floor($maxOutput + 1e-9);
 
             if ($explicitOutput !== null) {
@@ -546,22 +518,17 @@ class InventoryService
         }
 
         return [
-            'input_grams_per_unit'   => $inputGramsPerUnit,
-            'output_grams_per_unit'  => $outputGramsPerUnit,
-            'source_grams'           => $sourceGrams,
-            'output_quantity'        => $outputQty,
-            'used_source_quantity'   => $usedInputQty,
+            'input_grams_per_unit'      => $inputGramsPerUnit,
+            'output_grams_per_unit'     => $outputGramsPerUnit,
+            'source_grams'              => $sourceGrams,
+            'output_quantity'           => $outputQty,
+            'used_source_quantity'      => $usedInputQty,
             'remaining_source_quantity' => $remainingInputQty,
-            'remaining_grams'        => $remainingGrams,
-            'output_is_discrete'     => $outputIsDiscrete,
+            'remaining_grams'           => $remainingGrams,
+            'output_is_discrete'        => $outputIsDiscrete,
         ];
     }
 
-    // =====================================================
-    // الفرز — مع دعم batch_id (فاتورة محددة)
-    // ملاحظة: مجموع الموزّع يُقرأ من quantity_base (الكمية محوّلة
-    // إلى وحدة الدفعة) لضمان صحة المقارنة مع وحدات توزيع مختلفة.
-    // =====================================================
     public function sortInventory(array $data): array
     {
         $keys = InventoryLockService::groupKeys([[
@@ -596,10 +563,6 @@ class InventoryService
                 throw ValidationException::withMessages(['output_unit_id' => 'وحدة المصدر ووحدة الناتج يجب أن تكونا مختلفتين']);
             }
 
-            /* ✅ خطة الفرز: كل الكميات تُحوّل إلى الجرام (وحدة أساسية موحدة)
-               فلا يفترض النظام أن المصدر كيلو أو أن الناتج حبة. عدد الوحدات
-               الناتجة يُشتق من وزن الوحدة الذي يحدده المستخدم، وتُنتج وحدات
-               كاملة فقط عند تكون وحدة الناتج عدّية، ويبقى الفائض في المصدر. */
             $plan = $this->buildSortingPlan($data);
 
             $outputQty    = (float) $plan['output_quantity'];
@@ -625,8 +588,6 @@ class InventoryService
                         'inventory_movement_details.unit_cost',
                         'inventory_movement_details.quantity as batch_quantity'
                     )
-                    // قفل صف الدفعة مع قفل صفوف المجموعة (lockStockRows أعلاه)
-                    // يمنع عمليتين متزامنتين من فرز نفس الرصيد.
                     ->lockForUpdate()
                     ->first();
 
@@ -636,10 +597,6 @@ class InventoryService
                     ]);
                 }
 
-                /* ✅ الرصيد الحقيقي للدفعة: كل الصادر المرتبط بها (بيع/توزيع/
-                   مرتجع شراء/فرز) بالإضافة إلى حصتها من الصادر التاريخي غير
-                   المرتبط (FIFO) — نفس معادلة شاشة أرصدة الدفعات. كان الفحص
-                   السابق يطرح التوزيع والفرز فقط، فيسمح بفرز كمية سبق بيعها. */
                 $remaining = $this->batchRemainingMap(
                     $itemId,
                     $warehouseId,
@@ -650,7 +607,6 @@ class InventoryService
                     true
                 );
 
-                /* الحجز النشط على هذه الدفعة يمنع التصرف بها (فرز/بيع/إرجاع). */
                 $reservedForBatch = (float) DB::table('distribution_details as dd')
                     ->join('distributions as d', 'd.id', '=', 'dd.distribution_id')
                     ->where('dd.movement_detail_id', $batchId)
@@ -664,7 +620,7 @@ class InventoryService
                     (float) ($remaining[$batchId] ?? 0) - $reservedForBatch
                 );
 
-                if ($batchAvailable < $usedInputQty) {
+                if ($batchAvailable + 0.000001 < $usedInputQty) {
                     throw ValidationException::withMessages([
                         'input_quantity' => "الكمية المتاحة من هذه الدفعة ({$batchAvailable}) أقل من المطلوب ({$usedInputQty})",
                     ]);
@@ -672,7 +628,7 @@ class InventoryService
             } else {
                 $available = $this->availableQuantityForSupplier($itemId, $warehouseId, $inputUnitId, $supplierId)
                     - $this->reservedQuantity($itemId, $warehouseId, $inputUnitId, $supplierId);
-                if ($available < $usedInputQty) {
+                if ($available + 0.000001 < $usedInputQty) {
                     throw ValidationException::withMessages([
                         'input_quantity' => "الكمية المتوفرة من دفعة هذا المورد ({$available}) أقل من المطلوب ({$usedInputQty})",
                     ]);
@@ -714,11 +670,8 @@ class InventoryService
             $unitCostOutput = $outputQty > 0 ? round($inputTotal / $outputQty, 6) : 0;
             $documentNumber = $this->nextSortingDocumentNumber();
 
-            // أرقام الحركتين (خروج ثم دخول) من العداد الذرّي المشترك —
-            // بلا قراءة آخر صف ولا أقفال فجوة (سبب Deadlock سابقاً).
             $nextDisplayId = self::nextMovementNumber();
 
-            // OUT
             $outMovement = InventoryMovement::create([
                 'display_id'      => (string) $nextDisplayId,
                 'movement_type'   => InventoryMovement::TYPE_SORTING_OUT,
@@ -735,23 +688,22 @@ class InventoryService
             ]);
 
             InventoryMovementDetail::create([
-                'movement_id'  => $outMovement->movement_id,
-                'item_id'      => $itemId,
-                'type_id'      => $typeId,
-                'unit_id'      => $inputUnitId,
-                'code'         => $data['code'] ?? null,
-                'warehouse_id' => $warehouseId,
+                'movement_id'          => $outMovement->movement_id,
+                'item_id'              => $itemId,
+                'type_id'              => $typeId,
+                'unit_id'              => $inputUnitId,
+                'code'                 => $data['code'] ?? null,
+                'warehouse_id'         => $warehouseId,
                 'supplier_account_id'  => $sourceSupplierId,
                 'lot_source_detail_id' => $sourceDetailId,
-                'quantity'     => $usedInputQty,
-                'unit_cost'    => $unitCostInput,
-                'min_price'    => null,
-                'max_price'    => null,
-                'sale_price'   => null,
-                'total'        => $inputTotal,
+                'quantity'             => $usedInputQty,
+                'unit_cost'            => $unitCostInput,
+                'min_price'            => null,
+                'max_price'            => null,
+                'sale_price'           => null,
+                'total'                => $inputTotal,
             ]);
 
-            // IN — تخصيص ذرّي مستقل للحركة الثانية (لا زيادة محلية).
             $inDisplayId = self::nextMovementNumber();
 
             $inMovement = InventoryMovement::create([
@@ -768,62 +720,51 @@ class InventoryService
             ]);
 
             InventoryMovementDetail::create([
-                'movement_id'  => $inMovement->movement_id,
-                'item_id'      => $itemId,
-                'type_id'      => $typeId,
-                'unit_id'      => $outputUnitId,
-                'code'         => $data['code'] ?? null,
-                'warehouse_id' => $warehouseId,
+                'movement_id'          => $inMovement->movement_id,
+                'item_id'              => $itemId,
+                'type_id'              => $typeId,
+                'unit_id'              => $outputUnitId,
+                'code'                 => $data['code'] ?? null,
+                'warehouse_id'         => $warehouseId,
                 'supplier_account_id'  => $sourceSupplierId,
                 'lot_source_detail_id' => $sourceDetailId,
-                'quantity'     => $outputQty,
-                'unit_cost'    => $unitCostOutput,
-                'min_price'    => isset($data['min_price']) ? (float) $data['min_price'] : null,
-                'max_price'    => isset($data['max_price']) ? (float) $data['max_price'] : null,
-                'sale_price'   => isset($data['sale_price']) ? (float) $data['sale_price'] : null,
-                'total'        => $inputTotal,
+                'quantity'             => $outputQty,
+                'unit_cost'            => $unitCostOutput,
+                'min_price'            => isset($data['min_price']) ? (float) $data['min_price'] : null,
+                'max_price'            => isset($data['max_price']) ? (float) $data['max_price'] : null,
+                'sale_price'           => isset($data['sale_price']) ? (float) $data['sale_price'] : null,
+                'total'                => $inputTotal,
             ]);
 
             $this->applyMovement($outMovement);
             $this->applyMovement($inMovement);
 
             return [
-                'document_number'   => $documentNumber,
-                'out_movement_id'   => $outMovement->movement_id,
-                'in_movement_id'    => $inMovement->movement_id,
-                'input_quantity'    => $inputQty,
-                'output_quantity'   => $outputQty,
+                'document_number'           => $documentNumber,
+                'out_movement_id'           => $outMovement->movement_id,
+                'in_movement_id'            => $inMovement->movement_id,
+                'input_quantity'            => $inputQty,
+                'output_quantity'           => $outputQty,
                 'used_source_quantity'      => $usedInputQty,
                 'remaining_source_quantity' => $remainingQty,
                 'remaining_grams'           => $plan['remaining_grams'],
                 'output_grams_per_unit'     => $plan['output_grams_per_unit'],
-                'input_value'       => $inputTotal,
-                'output_unit_cost'  => $unitCostOutput,
-                'batch_id'          => $sourceDetailId,
+                'input_value'               => $inputTotal,
+                'output_unit_cost'          => $unitCostOutput,
+                'batch_id'                  => $sourceDetailId,
             ];
         });
     }
 
     public function generateSortingNumber(): string
     {
-        // عدّاد ذرّي (document_counters) — بديل النمط القديم بلا قفل.
         return $this->nextSortingDocumentNumber();
     }
 
     // =====================================================
-    // عكس الفرز — لا يحذف الأصل ولا يمسّ ما تم استهلاكه
-    //
-    // المنطق:
-    //   1) الحركات الأصلية (SORT) تبقى كما هي سجلاً تاريخيًا.
-    //   2) تُحسب الكمية المتبقية فعلًا من الوحدات الناتجة (نفس معادلة
-    //      أرصدة الدفعات: المرتبط + الخصم الظلّي للصادر غير المرتبط).
-    //   3) تُخرج المتبقي فقط من الوحدات الناتجة (حركة OUT معاكسة)، ويُعاد
-    //      ما يقابله من كمية إلى وحدة المصدر (حركة IN معاكسة).
-    //   4) الكمية المستهلكة (بيع/توزيع/صرف/مرتجع...) لا تُعاد، وتبقى
-    //      فواتيرها وحركاتها كما هي، وكذلك الجزء الذي لم يدخل الفرز أصلًا.
-    //
-    // مثال: 7 كجم → 17 حبة (400جم)، بيع 4 حبات ⇒ المتبقي 13 حبة =
-    // 5200 جم تعود للمصدر، ورصيد المصدر يصبح 5400 جم لا 7000 جم.
+    // عكس الفرز — يُسمح فقط إذا لم يُباع أو يُستهلك أي شيء
+    // من الوحدات الناتجة؛ وإذا وُجدت مبيعات/صرف يُرفض العكس.
+    // بعد العكس الناجح تخرج الوحدات الناتجة وتعود الكمية للمصدر.
     // =====================================================
     public function reverseSorting(string $documentNumber): array
     {
@@ -837,7 +778,6 @@ class InventoryService
     {
         return DB::transaction(function () use ($documentNumber) {
 
-            // قفل الحركات الأصلية: يمنع تنفيذ عكسين متزامنين لنفس العملية
             $movements = InventoryMovement::with('details')
                 ->where('document_number', $documentNumber)
                 ->where('source_type', InventoryMovement::SOURCE_SORTING)
@@ -850,22 +790,6 @@ class InventoryService
                     'ok'      => false,
                     'code'    => 404,
                     'message' => 'لم يتم العثور على عملية فرز صالحة بهذا الرقم',
-                ];
-            }
-
-            $reversalDoc = 'REV-' . $documentNumber;
-
-            // قراءة قافلة: ترى ما تم تثبيته من معاملة سابقة بعد انتهاء قفلها
-            $alreadyReversed = InventoryMovement::where('document_number', $reversalDoc)
-                ->orderBy('movement_id')
-                ->lockForUpdate()
-                ->first();
-
-            if ($alreadyReversed) {
-                return [
-                    'ok'      => false,
-                    'code'    => 409,
-                    'message' => 'تم عكس هذه العملية مسبقًا',
                 ];
             }
 
@@ -891,8 +815,8 @@ class InventoryService
                 ];
             }
 
-            $outputQty     = (float) $inDetail->quantity;   // الوحدات الناتجة أصلًا
-            $usedSourceQty = (float) $outDetail->quantity;  // كمية المصدر المستخدمة فعلًا
+            $outputQty     = (float) $inDetail->quantity;
+            $usedSourceQty = (float) $outDetail->quantity;
 
             if ($outputQty <= 0 || $usedSourceQty <= 0) {
                 return [
@@ -923,8 +847,6 @@ class InventoryService
                 ],
             ]);
 
-            // المتبقي الحقيقي من دفعة الوحدات الناتجة (بعد كل الصادر المرتبط
-            // بها، وكل الصادر غير المرتبط في نفس المجموعة)
             $remainingMap = $this->batchRemainingMap(
                 (int) $inDetail->item_id,
                 (int) $inDetail->warehouse_id,
@@ -933,117 +855,34 @@ class InventoryService
                 true
             );
 
-            $availableOutput   = max(0.0, (float) ($remainingMap[(int) $inDetail->movement_detail_id] ?? 0.0));
-            $reversibleOutput  = min($outputQty, $availableOutput);
+            $availableOutput = max(0.0, (float) ($remainingMap[(int) $inDetail->movement_detail_id] ?? 0.0));
+            $consumedOutput  = max(0.0, round($outputQty - $availableOutput, 6));
 
-            if ($reversibleOutput <= 0.000001) {
+            if ($consumedOutput > 0.000001) {
                 return [
                     'ok'      => false,
                     'code'    => 422,
-                    'message' => 'لا يوجد متبقٍ من الوحدات الناتجة لعكسها — استُهلكت بالكامل',
+                    'message' => 'لا يمكن حذف/عكس عملية الفرز لوجود مبيعات أو صرف على الوحدات الناتجة',
                 ];
             }
 
-            // نسبة التحويل المثبتة في الحركة الأصلية: كمية المصدر لكل وحدة ناتجة
-            $sourcePerOutputUnit = $usedSourceQty / $outputQty;
+            $movementIds = $movements->pluck('movement_id')->all();
 
-            $sourceBack     = round($reversibleOutput * $sourcePerOutputUnit, 6);
-            $consumedOutput = round($outputQty - $reversibleOutput, 6);
+            InventoryMovementDetail::whereIn('movement_id', $movementIds)->delete();
+            InventoryMovement::whereIn('movement_id', $movementIds)->delete();
 
-            $outputUnitCost = (float) $inDetail->unit_cost;
-            $sourceUnitCost = (float) $outDetail->unit_cost;
-
-            /* خصائص دفعة المصدر الأصلية (التكلفة والتسعير) تنتقل إلى الكمية
-               العائدة، فتبقى مماثلة للدفعة التي خرجت منها دون تغيير الكمية
-               أو الروابط التاريخية. عند غياب الدفعة الأصلية يبقى سلوك
-               التكلفة السابق كما هو. */
-            $sourceBatch = $outDetail->lot_source_detail_id !== null
-                ? InventoryMovementDetail::find((int) $outDetail->lot_source_detail_id)
-                : null;
-
-            $returnedUnitCost = ($sourceBatch && (float) $sourceBatch->unit_cost > 0)
-                ? (float) $sourceBatch->unit_cost
-                : $sourceUnitCost;
-
-            $reverseOutTotal = round($reversibleOutput * $outputUnitCost, 6);
-            $reverseInTotal  = round($sourceBack * $returnedUnitCost, 6);
-
-            // أرقام الحركتين المعاكسة من العداد الذرّي (بلا أقفال فجوة).
-            $nextDisplayId = self::nextMovementNumber();
-
-            // 1) إخراج المتبقي من الوحدات الناتجة (مرتبط بدفعة الناتج نفسها)
-            $reverseOutMovement = InventoryMovement::create([
-                'display_id'      => (string) $nextDisplayId,
-                'movement_type'   => InventoryMovement::TYPE_SORTING_OUT,
-                'direction'       => InventoryMovement::DIRECTION_OUT,
-                'movement_date'   => now()->format('Y-m-d'),
-                'document_number' => $reversalDoc,
-                'warehouse_id'    => $inDetail->warehouse_id,
-                'statement'       => "عكس فرز {$documentNumber} - إخراج المتبقي من الوحدات الناتجة ({$reversibleOutput})",
-                'source_type'     => InventoryMovement::SOURCE_SORTING,
-                'source_id'       => $outMovement->movement_id,
-                'total'           => $reverseOutTotal,
-            ]);
-
-            InventoryMovementDetail::create([
-                'movement_id'          => $reverseOutMovement->movement_id,
-                'item_id'              => $inDetail->item_id,
-                'type_id'              => $inDetail->type_id,
-                'unit_id'              => $inDetail->unit_id,
-                'code'                 => $inDetail->code,
-                'warehouse_id'         => $inDetail->warehouse_id,
-                'supplier_account_id'  => $inDetail->supplier_account_id,
-                'lot_source_detail_id' => $inDetail->movement_detail_id,
-                'quantity'             => $reversibleOutput,
-                'unit_cost'            => $outputUnitCost,
-                'total'                => $reverseOutTotal,
-            ]);
-
-            $reverseInDisplayId = self::nextMovementNumber();
-
-            // 2) إرجاع ما يقابلها إلى وحدة المصدر (مرتبط بدفعة المصدر الأصلية)
-            $reverseInMovement = InventoryMovement::create([
-                'display_id'      => (string) $reverseInDisplayId,
-                'movement_type'   => InventoryMovement::TYPE_SORTING_IN,
-                'direction'       => InventoryMovement::DIRECTION_IN,
-                'movement_date'   => now()->format('Y-m-d'),
-                'document_number' => $reversalDoc,
-                'warehouse_id'    => $outDetail->warehouse_id,
-                'statement'       => "عكس فرز {$documentNumber} - إرجاع {$sourceBack} إلى وحدة المصدر",
-                'source_type'     => InventoryMovement::SOURCE_SORTING,
-                'source_id'       => $outMovement->movement_id,
-                'total'           => $reverseInTotal,
-            ]);
-
-            InventoryMovementDetail::create([
-                'movement_id'          => $reverseInMovement->movement_id,
-                'item_id'              => $outDetail->item_id,
-                'type_id'              => $outDetail->type_id,
-                'unit_id'              => $outDetail->unit_id,
-                'code'                 => $outDetail->code,
-                'warehouse_id'         => $outDetail->warehouse_id,
-                'supplier_account_id'  => $outDetail->supplier_account_id,
-                'lot_source_detail_id' => $outDetail->lot_source_detail_id,
-                'quantity'             => $sourceBack,
-                'unit_cost'            => $returnedUnitCost,
-                'sale_price'           => $sourceBatch?->sale_price !== null ? (float) $sourceBatch->sale_price : null,
-                'min_price'            => $sourceBatch?->min_price !== null ? (float) $sourceBatch->min_price : null,
-                'max_price'            => $sourceBatch?->max_price !== null ? (float) $sourceBatch->max_price : null,
-                'total'                => $reverseInTotal,
-            ]);
+            $this->reverseMovement($outMovement);
+            $this->reverseMovement($inMovement);
 
             return [
                 'ok'      => true,
-                'code'    => 201,
-                'message' => 'تم عكس الفرز — أُخرج المتبقي من الناتج وأُعيد ما يقابله إلى المصدر، والحركات الأصلية محفوظة',
+                'code'    => 200,
+                'message' => 'تم حذف عملية الفرز بنجاح وعادت الكمية إلى وحدة المصدر',
                 'data'    => [
-                    'reversal_document_number'   => $reversalDoc,
-                    'out_movement_id'            => $reverseOutMovement->movement_id,
-                    'in_movement_id'             => $reverseInMovement->movement_id,
-                    'original_output_quantity'   => $outputQty,
-                    'reversed_output_quantity'   => $reversibleOutput,
-                    'consumed_output_quantity'   => $consumedOutput,
-                    'returned_source_quantity'   => $sourceBack,
+                    'deleted_document_number'  => $documentNumber,
+                    'deleted_movement_ids'     => $movementIds,
+                    'original_output_quantity' => $outputQty,
+                    'returned_source_quantity' => $usedSourceQty,
                 ],
             ];
         });
@@ -1055,24 +894,11 @@ class InventoryService
     // =====================================================
     // أرقام حركات المخزون — عدّاد ذرّي مشترك
     // =====================================================
-    /**
-     * الرقم التالي (display_id) لحركة مخزنية — عبر DocumentNumbering
-     * (صف عداد مع lockForUpdate داخل معاملة) بدل نمط قراءة آخر صف ثم
-     * ((int) display_id + 1) الذي كان يسبب:
-     *   1) تصادم Duplicate entry عندما يحمل آخر صف قيمة غير رقمية.
-     *   2) Deadlock (خطأ 1213) عند التوازي بسبب أقفال الفجوة على آخر صف.
-     *
-     * العداد لا يتناقص ولا يعيد استخدام الأرقام المحذوفة (فلسفة F-17).
-     */
     public static function nextMovementNumber(): int
     {
         return \App\Services\DocumentNumbering::allocateSynced('inventory_movements');
     }
 
-    /**
-     * رقم مستند الفرز التالي (SORT-000123) — عبر نفس العداد الذرّي
-     * بدل قراءة آخر مستند SORT بلا قفل (نمط سباق كلاسيكي).
-     */
     public function nextSortingDocumentNumber(): string
     {
         $next = \App\Services\DocumentNumbering::allocate('sorting_documents');

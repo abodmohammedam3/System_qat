@@ -1,18 +1,11 @@
 /* ============================================================
    حركات المخزون — ربط كامل بـ Laravel API + التابات
    ============================================================ */
-// ─── أداة تهريب HTML (الفحص F-10: DOM-XSS) ───
 function escHtml(s) {
     return String(s ?? '').replace(/[&<>"']/g, (c) => ({
         '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
     })[c]);
 }
-
-
-
-/* ============================================================
-   الثوابت
-   ============================================================ */
 
 const MOVEMENT_TYPE_LABELS = {
     supply: 'توريد مخزني',
@@ -38,10 +31,6 @@ if (typeof window !== 'undefined') {
     window.PIECE_UNIT_NAMES = PIECE_UNIT_NAMES;
 }
 
-/* ============================================================
-   الحالة العامة
-   ============================================================ */
-
 let movementMode = 'view';
 let currentMovementType = null;
 let currentMovementId = null;
@@ -51,13 +40,9 @@ let isSavingMovement = false;
 
 let activeTab = 'movements';
 
-// ─── كاش العرض (يستخدمه جدول الأرصدة فقط) ───
 let stockBalancesCache = [];
-
-// ─── كاش التسعير الكامل (لا يتأثر بفلتر الفواتير أبدًا) ───
 let stockBalancesForPricing = [];
 let stockBalancesPricingStale = true;
-
 let balancesLoaded = false;
 
 let balancesInvoiceFilter = null;
@@ -79,20 +64,12 @@ async function ensureStockBalancesCache() {
 let activeSortingBalance = null;
 let sortingFromBalanceModalInstance = null;
 
-/* ============================================================
-   الكاش
-   ============================================================ */
-
 const cache = {
     warehouses: [],
     items: [],
     types: [],
     units: [],
 };
-
-/* ============================================================
-   النوافذ
-   ============================================================ */
 
 let movementItemModal,
     movementTypeModal,
@@ -101,10 +78,6 @@ let movementItemModal,
     pricingEditModal;
 
 const CSRF_TOKEN = document.querySelector('meta[name="csrf-token"]')?.content || '';
-
-/* ============================================================
-   Helpers
-   ============================================================ */
 
 function apiHeaders(json = false) {
     const h = { 'Accept': 'application/json', 'X-CSRF-TOKEN': CSRF_TOKEN };
@@ -202,9 +175,6 @@ function findDefaultPieceUnit() {
     return null;
 }
 
-/* ============================================================
-   ✅ استخراج رقم مستند الفرز من صف الرصيد
-   ============================================================ */
 function resolveSortDocumentNumber(row) {
     if (!row) return null;
 
@@ -225,11 +195,6 @@ function resolveSortDocumentNumber(row) {
     return null;
 }
 
-/**
- * هل الصف يُمثّل حركة فرز؟
- * يفحص عدة إشارات بديلة لتفادي اختلاف تسميات الحقول بين الوضعين
- * (مفلتر / غير مفلتر) وبين النسخ المختلفة من الـ backend.
- */
 function isSortedBalanceRow(row, sortDocNumber) {
     if (!row) return false;
 
@@ -237,9 +202,6 @@ function isSortedBalanceRow(row, sortDocNumber) {
     if (flag === true || flag === 1 || flag === '1' || flag === 'true' ||
         flag === 'TRUE' || flag === 'True') {
         return true;
-    }
-    if (flag === false || flag === 0 || flag === '0' || flag === 'false') {
-        // قد يبقى الفرز مستنتجًا من حقول أخرى
     }
 
     if (sortDocNumber && /SORT-/i.test(sortDocNumber)) return true;
@@ -253,15 +215,11 @@ function isSortedBalanceRow(row, sortDocNumber) {
     return false;
 }
 
-/* ============================================================
-   التهيئة
-   ============================================================ */
-
 document.addEventListener('DOMContentLoaded', async () => {
 
     const initModal = (id) => {
         const el = document.getElementById(id);
-        if (!el) { console.warn(`⚠️ Modal غير موجود: #${id}`); return null; }
+        if (!el) { console.warn(`Modal غير موجود: #${id}`); return null; }
         return new bootstrap.Modal(el);
     };
 
@@ -283,7 +241,6 @@ document.addEventListener('DOMContentLoaded', async () => {
         debounce(renderInvoicesForBalances, 250)
     );
 
-    // ✅ التحقق الحيّ من سعر البيع
     document.getElementById('movementDetails')?.addEventListener('input', (e) => {
         if (e.target.classList?.contains('movement-sale-price')) {
             validateSalePrice(e.target.closest('tr'));
@@ -309,22 +266,11 @@ async function preloadAll() {
         cache.items = unwrap(items);
         cache.types = unwrap(types);
         cache.units = unwrap(units);
-
-        console.log('✅ تم تحميل البيانات المرجعية', {
-            warehouses: cache.warehouses.length,
-            items: cache.items.length,
-            types: cache.types.length,
-            units: cache.units.length,
-        });
     } catch (e) {
         console.error('فشل تحميل البيانات المرجعية', e);
         notify('تعذّر تحميل البيانات المرجعية', 'danger');
     }
 }
-
-/* ============================================================
-   التابات
-   ============================================================ */
 
 function initTabs() {
     const tabs = document.querySelectorAll('#movementTabs .nav-link');
@@ -345,10 +291,6 @@ function initTabs() {
         });
     });
 }
-
-/* ============================================================
-   أوضاع الشاشة
-   ============================================================ */
 
 function setMovementMode(mode) {
     if (mode !== 'view' && mode !== 'add') return;
@@ -395,10 +337,6 @@ function setMovementMode(mode) {
     });
 }
 
-/* ============================================================
-   تفريغ النموذج
-   ============================================================ */
-
 function clearMovementForm() {
     currentMovementId = null;
     currentMovementType = null;
@@ -427,10 +365,6 @@ function clearMovementForm() {
 
     setMovementMode('view');
 }
-
-/* ============================================================
-   إدارة الصفوف
-   ============================================================ */
 
 function addMovementRow() {
     if (movementMode !== 'add') return;
@@ -480,10 +414,6 @@ function renumberMovementRows() {
         });
 }
 
-/* ============================================================
-   الحسابات
-   ============================================================ */
-
 function calculateMovementRow(element) {
     if (!element) return;
 
@@ -528,10 +458,6 @@ function validateSalePrice(row) {
     if (min !== null && sale < min) { salePriceInput.classList.add('is-invalid'); return; }
     if (max !== null && sale > max) salePriceInput.classList.add('is-invalid');
 }
-
-/* ============================================================
-   KeyDown Handlers
-   ============================================================ */
 
 function movementItemKeyDown(e) {
     if (movementMode !== 'add') return;
@@ -579,10 +505,6 @@ function movementUnitKeyDown(e) {
         openMovementUnitModal();
     }
 }
-
-/* ============================================================
-   Modal الصنف
-   ============================================================ */
 
 function openMovementItemModal() {
     if (movementMode !== 'add' || !movementItemModal) return;
@@ -633,10 +555,6 @@ const _debouncedSearchUnits = debounce(searchMovementUnits, 200);
 
 function movementItemInput(e) { _debouncedSearchItems(); }
 
-/* ============================================================
-   Modal النوع
-   ============================================================ */
-
 function openMovementTypeModal() {
     if (movementMode !== 'add' || !movementTypeModal) return;
     if (!activeMovementRow) return;
@@ -678,10 +596,6 @@ function selectMovementType(id, name) {
 }
 
 function movementTypeInput(e) { _debouncedSearchTypes(); }
-
-/* ============================================================
-   Modal المخزن
-   ============================================================ */
 
 function openMovementWarehouseModal() {
     if (movementMode !== 'add' || !movementWarehouseModal) return;
@@ -738,10 +652,6 @@ function selectMovementWarehouse(id, name) {
 
 function movementWarehouseInput(e) { _debouncedSearchWarehouses(); }
 
-/* ============================================================
-   Modal الوحدة
-   ============================================================ */
-
 function openMovementUnitModal() {
     if (movementMode !== 'add' || !movementUnitModal) return;
     if (!activeMovementRow) return;
@@ -781,10 +691,6 @@ function selectMovementUnit(id, name) {
 
 function movementUnitInput(e) { _debouncedSearchUnits(); }
 
-/* ============================================================
-   بدء الحركات (موحّد)
-   ============================================================ */
-
 async function startMovement(mode) {
     if (mode !== 'supply' && mode !== 'issue') return;
 
@@ -817,10 +723,6 @@ async function startMovement(mode) {
 
 function startSupplyMovement() { return startMovement('supply'); }
 function startIssueMovement()  { return startMovement('issue');  }
-
-/* ============================================================
-   البحث عن الحركات
-   ============================================================ */
 
 async function searchMovements() {
     const warehouseId = getValue('searchWarehouse');
@@ -889,10 +791,6 @@ function displayMovementSearchResults(results) {
 
     container.classList.remove('d-none');
 }
-
-/* ============================================================
-   تحميل حركة
-   ============================================================ */
 
 function stockBalancesPricingLookup(itemId, typeId, warehouseId, unitId) {
     const none = { min_price: null, max_price: null };
@@ -1002,10 +900,6 @@ async function loadMovement(movementId) {
         notify('فشل تحميل الحركة: ' + e.message, 'danger');
     }
 }
-
-/* ============================================================
-   حفظ حركة
-   ============================================================ */
 
 async function saveMovement() {
     if (isSavingMovement) return;
@@ -1118,10 +1012,6 @@ function validateMovement() {
     return true;
 }
 
-/* ============================================================
-   إلغاء / طباعة
-   ============================================================ */
-
 async function cancelMovement() {
     if (movementMode !== 'add') return;
 
@@ -1143,10 +1033,6 @@ function printMovement() {
     window.open(`/operation/movements/${currentMovementId}/print`, '_blank', 'width=900,height=700');
 }
 
-/* ============================================================
-   ✅ عكس الفرز (Reverse Sorting)
-   ============================================================ */
-
 async function reverseSorting(documentNumber) {
     if (!documentNumber) {
         notify('رقم مستند الفرز مفقود', 'warning');
@@ -1154,14 +1040,16 @@ async function reverseSorting(documentNumber) {
     }
 
     const ok = await movementConfirm(
-        `سيتم عكس عملية الفرز ${documentNumber}.\n\n` +
-        `ما يحدث:\n` +
-        `• إخراج الكمية المتبقية فقط من الوحدات الناتجة\n` +
-        `• إرجاع ما يقابلها إلى وحدة المصدر ودفعتها الأصلية\n` +
-        `• الكميات المباعة/المستهلكة لا تُعاد ولا تُلغى فواتيرها\n` +
-        `• الحركات الأصلية تبقى محفوظة كسجل (لا حذف)\n\n` +
+        `سيتم حذف عملية الفرز ${documentNumber} بالكامل وإعادة الكمية إلى وحدة المصدر.
+
+` +
+        `يُسمح بحذف/عكس الفرز فقط إذا لم يُباع أو يُستهلك أي شيء من الوحدات الناتجة.
+` +
+        `عند نجاح الحذف تختفي الوحدات المفرزة وتعود الكمية إلى وحدة المصدر ويمكنك إعادة الفرز.
+
+` +
         `متابعة؟`,
-        { title: 'عكس الفرز', okText: 'عكس الفرز', cancelText: 'إلغاء', danger: true }
+        { title: 'حذف وعكس الفرز', okText: 'حذف العملية', cancelText: 'إلغاء', danger: true }
     );
     if (!ok) return;
 
@@ -1182,10 +1070,6 @@ async function reverseSorting(documentNumber) {
         notify(e.message, 'danger');
     }
 }
-
-/* ============================================================
-   Utilities
-   ============================================================ */
 
 function setTodayDate() {
     const input = document.getElementById('movementDate');
@@ -1216,10 +1100,6 @@ function setValue(id, value) {
         el.textContent = safeValue;
     }
 }
-
-/* =========================================================================
-   قسم أرصدة المخزون
-   ========================================================================= */
 
 async function openInvoicesPicker() {
     const modalEl = document.getElementById('balanceInvoicePickerModal');
@@ -1357,8 +1237,6 @@ async function loadStockBalances() {
     }
 
     try {
-        // العرض العام مجمّع: صف واحد لكل (صنف/مخزن/وحدة) مع تفاصيل الدفعات.
-        // العرض المفلتر بفاتورة يبقى بصفوف الدفعات للمتابعة التفصيلية.
         const url = balancesInvoiceFilter
             ? `/operation/movements/helpers/stock-balances?purchase_invoice_id=${balancesInvoiceFilter}`
             : '/operation/movements/helpers/stock-balances?group=1';
@@ -1392,12 +1270,14 @@ async function loadStockBalances() {
 function filterStockBalances() {
     const search = (document.getElementById('balancesSearchInput')?.value || '').trim().toLowerCase();
 
+    const positiveRows = (stockBalancesCache || []).filter(row => (Number(row.quantity) || 0) > 0.000001);
+
     if (!search) {
-        renderStockBalances(stockBalancesCache);
+        renderStockBalances(positiveRows);
         return;
     }
 
-    const filtered = stockBalancesCache.filter(row => {
+    const filtered = positiveRows.filter(row => {
         return (
             (row.item_name || '').toLowerCase().includes(search) ||
             (row.type_name || '').toLowerCase().includes(search) ||
@@ -1552,15 +1432,10 @@ function renderStockBalances(rows) {
         btnSort.addEventListener('click', () => openSortingFromBalance(row));
         actionsWrap.appendChild(btnSort);
 
-        /* ============================================================
-           ✅ زر "عكس الفرز" — يظهر دائمًا للصفوف المفرزة
-           سواء كان الفلتر مفعّلًا (فاتورة محددة) أم لا (كل الأرصدة)
-           ============================================================ */
         const sortDocNumber = resolveSortDocumentNumber(row);
         const isSortedRow = isSortedBalanceRow(row, sortDocNumber);
 
         if (isSortedRow) {
-            // الصف المجمّع قد يجمع أكثر من مستند فرز — زر عكس لكل مستند.
             const sortDocs = Array.isArray(row.sort_documents)
                 ? row.sort_documents.filter(Boolean)
                 : [];
@@ -1655,10 +1530,6 @@ async function updatePricingInline(rowData, changes) {
     }
 }
 
-/* =========================================================================
-   مودال تعديل التسعير
-   ========================================================================= */
-
 let activePricingBalance = null;
 let activePricingRowEl = null;
 
@@ -1709,10 +1580,6 @@ async function savePricingEdit() {
     }
 }
 
-/* =========================================================================
-   حذف الصنف
-   ========================================================================= */
-
 async function deleteItemFromPricingModal() {
     if (!activePricingBalance?.item_id) return;
 
@@ -1721,9 +1588,14 @@ async function deleteItemFromPricingModal() {
     const qty = Number(activePricingBalance.quantity) || 0;
 
     const ok = await movementConfirm(
-        `الصنف "${itemName}" له رصيد حالي ${qty}.\n\n` +
-        `حذف الصنف نهائيًا يستلزم ألا يكون مرتبطًا بأي فاتورة أو حركة.\n` +
-        `إذا كان مرتبطًا، يمكنك تعطيله بدلًا من ذلك (يختفي من الشاشة، والبيانات التاريخية تبقى سليمة).\n\n` +
+        `الصنف "${itemName}" له رصيد حالي ${qty}.
+
+` +
+        `حذف الصنف نهائيًا يستلزم ألا يكون مرتبطًا بأي فاتورة أو حركة.
+` +
+        `إذا كان مرتبطًا، يمكنك تعطيله بدلًا من ذلك (يختفي من الشاشة، والبيانات التاريخية تبقى سليمة).
+
+` +
         `متابعة؟`,
         { title: 'حذف / تعطيل الصنف', okText: 'متابعة', danger: true }
     );
@@ -1741,9 +1613,15 @@ async function deleteItemFromPricingModal() {
     } catch (deleteErr) {
         try {
             const deactivate = await movementConfirm(
-                `لا يمكن حذف الصنف "${itemName}" نهائيًا:\n\n${deleteErr.message}\n\n` +
-                `هل تريد تعطيله بدلًا من ذلك؟\n` +
-                `• سيختفي من قوائم الاختيار والأرصدة\n` +
+                `لا يمكن حذف الصنف "${itemName}" نهائيًا:
+
+${deleteErr.message}
+
+` +
+                `هل تريد تعطيله بدلًا من ذلك؟
+` +
+                `• سيختفي من قوائم الاختيار والأرصدة
+` +
                 `• الفواتير والقيود والحركات التاريخية تبقى سليمة 100%`,
                 { title: 'تعطيل الصنف بدلًا من الحذف', okText: 'تعطيل الصنف', cancelText: 'إلغاء', danger: false }
             );
@@ -1763,20 +1641,10 @@ async function deleteItemFromPricingModal() {
     }
 }
 
-/* =========================================================================
-   الفرز من الأرصدة
-   ========================================================================= */
-
-/* =========================================================================
-   الفرز من الأرصدة — تحويل بين أي وحدتين مع مقدار وحدة يحدده المستخدم
-   ملاحظة: الحساب هنا للعرض والتفاعل فقط. الخادم (InventoryService)
-   يعيد الحساب والتحقق وينفذ الحركات، وهو المرجع النهائي للمخزون.
-   ========================================================================= */
-
 const SORTING_EPSILON = 1e-6;
 
-let sortingSourceMeta = null;          // بيانات رصيد الصف الأصلي (وحدة/كمية/تكلفة)
-let sortingSourceAvailability = null;  // رصيد وحدة مصدر بديلة بعد جلبها من الخادم
+let sortingSourceMeta = null;
+let sortingSourceAvailability = null;
 
 function sortingRound(value, decimals = 6) {
     const factor = Math.pow(10, decimals);
@@ -1791,7 +1659,6 @@ function sortingUnitType(unit) {
     return (unit && unit.unit_type) || 'unclassified';
 }
 
-/** الوحدات القابلة للتحويل: وزن بمعامل صحيح، أو عدّ (النشطة فقط) */
 function sortingUnits() {
     return (cache.units || []).filter(u => {
         const active = u.is_active === undefined || u.is_active === true || parseInt(u.is_active, 10) === 1;
@@ -1804,10 +1671,6 @@ function sortingUnits() {
     });
 }
 
-/**
- * قائمة الوحدات الكاملة — الكاش العام يُحمّل الصفحة الأولى فقط،
- * فنطلب القائمة الكاملة عند فتح نافذة الفرز حتى لا تغيب وحدات.
- */
 async function ensureSortingUnitsLoaded() {
     try {
         const res = await apiGet('/setting/inventory/units/list?full=1');
@@ -1823,7 +1686,6 @@ async function ensureSortingUnitsLoaded() {
     }
 }
 
-/** جرامات الوحدة الواحدة (وحدة وزن = معامل التحويل، وحدة عدّ = المقدار المدخل) */
 function sortingGramsPerUnit(unit, pieceWeightGrams) {
     if (!unit) return null;
     const t = sortingUnitType(unit);
@@ -1851,7 +1713,6 @@ function readSortingPieceWeightGrams() {
     return sortingRound(value * (factor > 0 ? factor : 1), 9);
 }
 
-/** هل التحويل الحالي يحتاج مقدار الوحدة (وجود وحدة عدّ)؟ */
 function sortingNeedsPieceWeight() {
     const fromUnit = sortingUnitById(document.getElementById('sortingFromUnit')?.value);
     const toUnit = sortingUnitById(document.getElementById('sortingToUnit')?.value);
@@ -1859,11 +1720,6 @@ function sortingNeedsPieceWeight() {
     return sortingUnitType(fromUnit) === 'counting' || sortingUnitType(toUnit) === 'counting';
 }
 
-/**
- * خطة الفرز — نفس معادلة الخادم:
- * الجرام وحدة أساسية موحدة؛ الناتج العدّي وحدات كاملة فقط؛
- * الفائض يبقى في وحدة المصدر ولا يفقد أي كمية.
- */
 function computeSortingPlan() {
     const qtyEl = document.getElementById('sortingInputQty');
     const fromUnit = sortingUnitById(document.getElementById('sortingFromUnit')?.value);
@@ -1941,7 +1797,6 @@ function computeSortingPlan() {
     return plan;
 }
 
-/** رصيد وحدة المصدر المختارة حاليًا (الصف نفسه أو وحدة بديلة جُلبت من الخادم) */
 function sortingCurrentAvailability() {
     const fromSel = document.getElementById('sortingFromUnit');
     const unitId = fromSel ? String(fromSel.value) : null;
@@ -1958,7 +1813,6 @@ function sortingCurrentAvailability() {
     };
 }
 
-/** عند تغيير وحدة المصدر: تحديث الرصيد والتكلفة المعروضين */
 async function refreshSortingSourceAvailability() {
     if (!activeSortingBalance) return;
 
@@ -1983,7 +1837,12 @@ async function refreshSortingSourceAvailability() {
             warehouse_id: activeSortingBalance.warehouse_id,
             unit_id: unitId,
         });
-        if (activeSortingBalance.type_id) params.set('type_id', activeSortingBalance.type_id);
+        if (activeSortingBalance.type_id) {
+            params.set('type_id', activeSortingBalance.type_id);
+        }
+        if (activeSortingBalance.supplier_account_id) {
+            params.set('supplier_account_id', activeSortingBalance.supplier_account_id);
+        }
 
         const res = await apiGet(`/operation/movements/helpers/stock-pricing?${params.toString()}`);
         const data = res.data || {};
@@ -2035,7 +1894,6 @@ function populateSortingUnitSelects(rowData) {
     fill(toSel, units);
     if (pieceUnitSel) fill(pieceUnitSel, weightUnits);
 
-    // وحدة المقدار الافتراضية: الجرام (معامل 1) وإلا أصغر وحدة وزن
     if (pieceUnitSel && weightUnits.length) {
         const gram = weightUnits.find(u => Math.abs(parseFloat(u.conversion_factor) - 1) < 1e-9);
         const chosen = gram || weightUnits
@@ -2051,13 +1909,23 @@ function populateSortingUnitSelects(rowData) {
         fromSel.value = units[0].UnitID;
     }
 
-    const pieceUnit = findDefaultPieceUnit();
+    const fromUnitObj = sortingUnitById(fromSel.value);
+    const isFromCounting = sortingUnitType(fromUnitObj) === 'counting';
     const fromId = String(fromSel.value);
-    if (pieceUnit && String(pieceUnit.UnitID) !== fromId) {
-        toSel.value = pieceUnit.UnitID;
+
+    if (isFromCounting) {
+        const defaultWeight = weightUnits.find(u => isKiloUnit(u.UnitName)) || weightUnits[0];
+        if (defaultWeight && String(defaultWeight.UnitID) !== fromId) {
+            toSel.value = defaultWeight.UnitID;
+        }
     } else {
-        const alternative = units.find(u => String(u.UnitID) !== fromId);
-        if (alternative) toSel.value = alternative.UnitID;
+        const pieceUnit = findDefaultPieceUnit();
+        if (pieceUnit && String(pieceUnit.UnitID) !== fromId) {
+            toSel.value = pieceUnit.UnitID;
+        } else {
+            const alternative = units.find(u => String(u.UnitID) !== fromId);
+            if (alternative) toSel.value = alternative.UnitID;
+        }
     }
 
     const onUnitChanged = () => {
@@ -2246,7 +2114,6 @@ async function saveSortingFromBalance() {
     if (!fromUnitId || !toUnitId) { notify('يجب تحديد وحدة المصدر ووحدة الناتج', 'warning'); return; }
     if (fromUnitId === toUnitId) { notify('وحدة المصدر ووحدة الناتج يجب أن تكونا مختلفتين', 'warning'); return; }
 
-    // الدفعة تُستخدم فقط عندما تكون وحدة المصدر هي وحدة رصيد الصف نفسه
     const isRowUnit = sortingSourceMeta && String(fromUnitId) === String(sortingSourceMeta.unitId);
     const batchIdToUse = isRowUnit ? (activeSortingBalance.batch_id || null) : null;
 
@@ -2256,7 +2123,9 @@ async function saveSortingFromBalance() {
     if (salePrice > 0 && unitCost > 0 && salePrice < unitCost) {
         const deficit = ((unitCost - salePrice) / unitCost * 100).toFixed(1);
         const confirmed = await movementConfirm(
-            `⚠️ تحذير: سعر البيع (${formatMoney(salePrice)}) أقل من تكلفة الوحدة الناتجة (${formatMoney(unitCost)}) بنسبة ${deficit}%.\n\nهل تريد المتابعة؟`,
+            `⚠️ تحذير: سعر البيع (${formatMoney(salePrice)}) أقل من تكلفة الوحدة الناتجة (${formatMoney(unitCost)}) بنسبة ${deficit}%.
+
+هل تريد المتابعة؟`,
             { title: 'تحذير تسعير', okText: 'متابعة', danger: true }
         );
         if (!confirmed) return;
@@ -2300,17 +2169,13 @@ async function saveSortingFromBalance() {
 
         stockBalancesPricingStale = true;
         balancesLoaded = false;
-        setTimeout(() => loadStockBalances(), 400);
+        await loadStockBalances();
     } catch (e) {
         notify(e.message, 'danger');
     } finally {
         if (btn) btn.disabled = false;
     }
 }
-
-/* ═══════════════════════════════════════════════════════════
-   تصدير الدوال
-   ═══════════════════════════════════════════════════════════ */
 
 Object.assign(window, {
     startSupplyMovement,
@@ -2378,7 +2243,6 @@ Object.assign(window, {
     isKiloUnit,
     deleteItemFromPricingModal,
 
-    // ✅ جديدة — قد تحتاجها للاختبار في Console
     resolveSortDocumentNumber,
     isSortedBalanceRow,
 });

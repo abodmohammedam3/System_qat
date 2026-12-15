@@ -27,9 +27,9 @@ document.addEventListener('DOMContentLoaded', () => {
         invoices: {},
         activeInvoiceId: null,
         customerInfo: {},
-        rowsByItem: {},   // { [movementDetailId]: Array<{ rowId, customerId, typeId, unitId, unitWeightGrams, quantity, quantityBase, price, isInvoiced, savedDetailId }> }
-        unitsCache: null, // كاش وحدات القياس من /setting/inventory/units/list?full=1
-        typesCache: null, // كاش أنواع الأصناف من /setting/inventory/types/list?full=1
+        rowsByItem: {},
+        unitsCache: null,
+        typesCache: null,
         countingUnitMissingWarned: false,
         modalItemId: null,
         modalInvoiceId: null,
@@ -228,6 +228,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const empty = [];
         Object.entries(state.rowsByItem).forEach(([itemId, rows]) => {
             (rows || []).forEach(r => {
+                if (r.isInvoiced) return; // الصفوف المفوترة لا تُعتبر "فارغة"
                 if (num(r.quantity) <= 0 || num(r.quantityBase) <= 0) {
                     empty.push({ itemId: parseInt(itemId, 10), custId: parseInt(r.customerId, 10), rowId: r.rowId });
                 }
@@ -407,6 +408,16 @@ document.addEventListener('DOMContentLoaded', () => {
     async function removeInvoice(invoiceId) {
         const inv = state.invoices[invoiceId];
         if (!inv) return;
+
+        // حماية: منع حذف فاتورة تحتوي صفوفًا مفوترة
+        const hasInvoicedRows = Object.keys(state.rowsByItem).some(mdId =>
+            (inv.items || []).some(it => String(it.id) === String(mdId)) &&
+            (state.rowsByItem[mdId] || []).some(r => r.isInvoiced)
+        );
+        if (hasInvoicedRows) {
+            toastError(`لا يمكن حذف الفاتورة ${inv.number} — تحتوي على صفوف مفوترة بالفعل.`);
+            return;
+        }
 
         const hasAlloc = hasAllocationForInvoice(invoiceId);
         const msg = hasAlloc
@@ -702,6 +713,7 @@ document.addEventListener('DOMContentLoaded', () => {
         return rows.reduce((s, r) => s + num(r.quantityBase), 0);
     }
 
+    // كمية بوحدة الصف → كمية بوحدة الدفعة (null عند تعذّر التحويل)
     function convertRowToBatchQty(row, item) {
         const qtyEntered = Math.max(0, num(row.quantity));
         const unitId = chosenUnitIdForRow(row, item);
@@ -713,9 +725,51 @@ document.addEventListener('DOMContentLoaded', () => {
         const gf = gramsForUnit(unitId, num(row.unitWeightGrams));
         const gt = gramsForUnit(batch, num(row.unitWeightGrams));
 
-        if (gf === null || gt === null || gt <= 0) return qtyEntered;
-
+        if (gf === null || gt === null || gt <= 0) return null;
         return (qtyEntered * gf) / gt;
+    }
+
+    // كمية بوحدة الدفعة → كمية بوحدة الصف (null عند تعذّر التحويل)
+    function convertBatchQtyToRow(batchQty, row, item) {
+        const unitId = chosenUnitIdForRow(row, item);
+        const batch = batchUnitId(item);
+        if (unitId === null || batch === null || String(unitId) === String(batch)) return batchQty;
+
+        const gf = gramsForUnit(unitId, num(row.unitWeightGrams));
+        const gt = gramsForUnit(batch, num(row.unitWeightGrams));
+        if (gf === null || gt === null || gf <= 0) return null;
+
+        return (batchQty * gt) / gf;
+    }
+
+    // هل إجمالي البيع أقل من إجمالي التكلفة للصف؟
+    function isPriceBelowCost(row, item) {
+        if (!item) return false;
+        const saleTotal = num(row.quantity) * num(row.price);
+        const costTotal = num(row.quantityBase) * num(item.unit_cost);
+        return saleTotal > 0 && costTotal > 0 && saleTotal + 0.0001 < costTotal;
+    }
+
+    // يُطبّق قيد المتاح فعليًا على الصف ويُعيد { clamped, maxForField }
+    function enforceAvailable(row, item) {
+        const rows = state.rowsByItem[item?.id] || [];
+        const others = rows
+            .filter(x => x.rowId !== row.rowId)
+            .reduce((s, x) => s + num(x.quantityBase), 0);
+        const maxForField = Math.max(0, num(item.available) - others);
+
+        if (num(row.quantityBase) > maxForField + 0.000001) {
+            row.quantityBase = maxForField;
+            const clampedQty = convertBatchQtyToRow(maxForField, row, item);
+            if (clampedQty !== null && clampedQty > 0) {
+                row.quantity = Math.floor(clampedQty * 1000) / 1000;
+            } else {
+                row.quantity = '';
+                row.quantityBase = 0;
+            }
+            return { clamped: true, maxForField };
+        }
+        return { clamped: false, maxForField };
     }
 
     function defaultPriceForUnit(unitId, weightGrams, item) {
@@ -730,17 +784,29 @@ document.addEventListener('DOMContentLoaded', () => {
         return batchPrice * (gf / gt);
     }
 
+    function costPriceForUnit(unitId, weightGrams, item) {
+        const batchCost = num(item.unit_cost);
+        const batch = batchUnitId(item);
+        if (unitId === null || batch === null || String(unitId) === String(batch)) return batchCost;
+
+        const gf = gramsForUnit(unitId, num(weightGrams));
+        const gt = gramsForUnit(batch, num(weightGrams));
+        if (gf === null || gt === null || gt <= 0 || gf <= 0) return null;
+        return batchCost * (gf / gt);
+    }
+
+    // إضافة سطر جديد للعميل مباشرةً تحت آخر سطر يخصه
     function addRowForCustomer(itemId, customerId) {
         const item = findItem(itemId);
         if (!item) return;
 
+        const targetCustomerId = parseInt(customerId, 10);
         const unitId = defaultCountingUnitId(item);
         const defaultPrice = defaultPriceForUnit(unitId, '', item);
 
-        state.rowsByItem[itemId] = state.rowsByItem[itemId] || [];
-        state.rowsByItem[itemId].push({
+        const newRow = {
             rowId: nextRowId(),
-            customerId: parseInt(customerId, 10),
+            customerId: targetCustomerId,
             typeId: null,
             unitId: unitId,
             unitWeightGrams: '',
@@ -750,10 +816,61 @@ document.addEventListener('DOMContentLoaded', () => {
             priceManuallyEdited: false,
             isInvoiced: false,
             savedDetailId: null,
-        });
+            invalidConversion: false,
+            _costWarned: false,
+        };
+
+        state.rowsByItem[itemId] = state.rowsByItem[itemId] || [];
+        const rows = state.rowsByItem[itemId];
+
+        let lastCustomerIdx = -1;
+        for (let i = rows.length - 1; i >= 0; i--) {
+            if (parseInt(rows[i].customerId, 10) === targetCustomerId) {
+                lastCustomerIdx = i;
+                break;
+            }
+        }
+
+        if (lastCustomerIdx !== -1) {
+            rows.splice(lastCustomerIdx + 1, 0, newRow);
+        } else {
+            rows.push(newRow);
+        }
+    }
+
+    function captureModalFocus() {
+        const active = document.activeElement;
+        if (!active || !active.closest('#allocationTableBody')) return null;
+
+        const tr = active.closest('tr[data-row-id]');
+        if (!tr) return null;
+
+        const fieldClass = [
+            'alloc-type-input',
+            'alloc-unit-input',
+            'alloc-weight-input',
+            'alloc-input',
+            'alloc-price-input',
+        ].find(cls => active.classList.contains(cls));
+
+        return fieldClass ? { rowId: tr.dataset.rowId, fieldClass } : null;
+    }
+
+    function restoreModalFocus(focusState) {
+        if (!focusState) return;
+        const tr = document.querySelector(`#allocationTableBody tr[data-row-id="${CSS.escape(focusState.rowId)}"]`);
+        const target = tr?.querySelector(`.${focusState.fieldClass}`);
+        if (target && !target.disabled && !target.readOnly && !target.classList.contains('d-none') && target.offsetParent !== null) {
+            target.focus();
+            if (typeof target.select === 'function' && target.tagName === 'INPUT') {
+                target.select();
+            }
+        }
     }
 
     function renderAllocationModal() {
+        const focusState = captureModalFocus();
+
         const itemId = state.modalItemId;
         const item = findItem(itemId);
         const inv = state.modalInvoiceId ? state.invoices[state.modalInvoiceId] : null;
@@ -821,6 +938,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
             const isWeightMissing = pieceUnitSelected && String(curUnit) !== String(batchUnitId(item)) && curWeight <= 0;
             const isPriceInvalid = curQty > 0 && curPrice <= 0;
+            const isPriceBelowCostRow = curQty > 0 && curPrice > 0 && isPriceBelowCost(r, item);
+            const isInvalidConversion = !!r.invalidConversion;
             const showPrice = curQty > 0;
 
             const tr = document.createElement('tr');
@@ -833,6 +952,8 @@ document.addEventListener('DOMContentLoaded', () => {
                         ${escapeHtml(info.name)}
                         ${locked ? '<span class="badge bg-info-subtle text-info ms-1">مفوتر</span>' : ''}
                         ${!locked && isEmpty ? '<i class="bi bi-exclamation-circle-fill text-danger ms-1" title="لم تُدخل كمية"></i>' : ''}
+                        ${isPriceBelowCostRow ? '<i class="bi bi-exclamation-triangle-fill text-warning ms-1" title="سعر البيع أقل من سعر التكلفة"></i>' : ''}
+                        ${isInvalidConversion ? '<i class="bi bi-exclamation-octagon-fill text-danger ms-1" title="تعذّر تحويل الوحدة — تحقق من وزن الحبة"></i>' : ''}
                     </div>
                     ${info.phone ? `<div class="text-muted" style="font-size:0.7rem;">${escapeHtml(info.phone)}</div>` : ''}
                 </td>
@@ -864,11 +985,12 @@ document.addEventListener('DOMContentLoaded', () => {
                            inputmode="decimal"
                            autocomplete="off"
                            dir="ltr"
-                           class="form-control form-control-sm text-center alloc-input ${editable ? '' : 'bg-body-secondary'} ${isEmpty && editable ? 'border-danger' : ''}"
+                           class="form-control form-control-sm text-center alloc-input ${editable ? '' : 'bg-body-secondary'} ${(isEmpty && editable) || isInvalidConversion ? 'border-danger' : ''}"
                            data-row-id="${r.rowId}"
                            value="${curQty > 0 ? curQty : ''}"
                            ${editable ? '' : 'readonly'}
-                           placeholder="${editable ? 'الكمية' : '—'}">
+                           placeholder="${editable ? (isInvalidConversion ? 'تحقق من الوزن' : 'الكمية') : '—'}"
+                           title="${isInvalidConversion ? 'تعذّر تحويل الوحدة — تحقق من وزن الحبة' : ''}">
                 </td>
                 <td class="text-center">
                     <span class="price-placeholder text-muted small ${showPrice ? 'd-none' : ''}">أدخل الكمية</span>
@@ -876,10 +998,11 @@ document.addEventListener('DOMContentLoaded', () => {
                            inputmode="decimal"
                            autocomplete="off"
                            dir="ltr"
-                           class="form-control form-control-sm text-center alloc-price-input ${showPrice ? '' : 'd-none'} ${editable ? '' : 'bg-body-secondary'} ${isPriceInvalid ? 'border-danger' : ''}"
+                           class="form-control form-control-sm text-center alloc-price-input ${showPrice ? '' : 'd-none'} ${editable ? '' : 'bg-body-secondary'} ${isPriceInvalid ? 'border-danger' : (isPriceBelowCostRow ? 'border-warning' : '')}"
                            data-row-id="${r.rowId}"
                            value="${curPrice > 0 ? curPrice : ''}"
-                           ${editable ? '' : 'readonly'}>
+                           ${editable ? '' : 'readonly'}
+                           title="${isPriceBelowCostRow ? 'سعر البيع أقل من سعر التكلفة' : ''}">
                 </td>
                 <td class="text-center">
                     <input type="text"
@@ -890,12 +1013,12 @@ document.addEventListener('DOMContentLoaded', () => {
                            dir="ltr">
                 </td>
                 <td class="text-center text-nowrap">
-                    <button type="button" class="btn btn-sm btn-link text-success p-0 me-1 alloc-add-row"
+                    <button type="button" tabindex="-1" class="btn btn-sm btn-link text-success p-0 me-1 alloc-add-row"
                             data-customer="${r.customerId}" title="إضافة صف آخر لنفس العميل" aria-label="إضافة صف آخر لنفس العميل">
                         <i class="bi bi-plus-circle"></i>
                     </button>
                     ${locked ? '' : `
-                    <button type="button" class="btn btn-sm btn-link text-danger p-0 alloc-remove"
+                    <button type="button" tabindex="-1" class="btn btn-sm btn-link text-danger p-0 alloc-remove"
                             data-row-id="${r.rowId}" title="حذف الصف" aria-label="حذف الصف">
                         <i class="bi bi-x-lg"></i>
                     </button>`}
@@ -944,7 +1067,8 @@ document.addEventListener('DOMContentLoaded', () => {
         tbody.querySelectorAll('.alloc-price-input').forEach(inp => {
             if (inp.readOnly) return;
             bindDecimalKeys(inp);
-            inp.addEventListener('input', () => handleModalPriceInput(inp));
+            inp.addEventListener('input', () => handleModalPriceInput(inp, false));
+            inp.addEventListener('blur', () => handleModalPriceInput(inp, true));
         });
 
         tbody.querySelectorAll('.alloc-unit-input').forEach(sel => {
@@ -955,6 +1079,40 @@ document.addEventListener('DOMContentLoaded', () => {
         tbody.querySelectorAll('.alloc-type-input').forEach(sel => {
             if (sel.disabled) return;
             sel.addEventListener('change', () => handleTypeChange(sel));
+        });
+
+        // تنقل سلس بالـ Tab و Shift+Tab بين حقول الجدول
+        const tableFieldsSelector =
+            '.alloc-type-input:not(:disabled), ' +
+            '.alloc-unit-input:not(:disabled), ' +
+            '.alloc-weight-input:not([readonly]), ' +
+            '.alloc-input:not([readonly]), ' +
+            '.alloc-price-input:not([readonly]):not(.d-none)';
+
+        tbody.querySelectorAll(tableFieldsSelector).forEach(el => {
+            el.addEventListener('keydown', (e) => {
+                if (e.key !== 'Tab') return;
+
+                const allFields = Array.from(tbody.querySelectorAll(tableFieldsSelector))
+                    .filter(f => f.offsetParent !== null);
+                const idx = allFields.indexOf(el);
+                if (idx === -1) return;
+
+                const nextIdx = e.shiftKey ? idx - 1 : idx + 1;
+                if (nextIdx >= 0 && nextIdx < allFields.length) {
+                    e.preventDefault();
+                    const nextEl = allFields[nextIdx];
+                    el.blur();
+
+                    const updatedFields = Array.from(tbody.querySelectorAll(tableFieldsSelector))
+                        .filter(f => f.offsetParent !== null);
+                    const target = updatedFields[nextIdx] || nextEl;
+                    target?.focus();
+                    if (target?.tagName === 'INPUT' && typeof target.select === 'function') {
+                        target.select();
+                    }
+                }
+            });
         });
 
         tbody.querySelectorAll('.alloc-add-row').forEach(btn => {
@@ -994,6 +1152,8 @@ document.addEventListener('DOMContentLoaded', () => {
                 renderSummary();
                 renderTabs();
             }));
+
+        restoreModalFocus(focusState);
     }
 
     function handleModalAllocLiveInput(input) {
@@ -1005,34 +1165,29 @@ document.addEventListener('DOMContentLoaded', () => {
         if (!item || !r) return;
 
         r.quantity = input.value;
-        const qtyEntered = Math.max(0, num(input.value));
-        let qtyBase = convertRowToBatchQty(r, item);
+        const base = convertRowToBatchQty(r, item);
+        r.invalidConversion = base === null;
+        r.quantityBase = base === null ? 0 : base;
 
-        const others = rows
-            .filter(x => x.rowId !== rowId)
-            .reduce((s, x) => s + num(x.quantityBase), 0);
-
-        const maxForField = Math.max(0, num(item.available) - others);
-
-        if (qtyBase > maxForField + 0.000001) {
-            qtyBase = maxForField;
-            toastWarning(`الكمية المطلوبة تتجاوز المتاح (${fmt(maxForField, 3)} ${item.unit_name || ''}).`);
+        const { clamped, maxForField } = enforceAvailable(r, item);
+        if (clamped) {
+            input.value = r.quantity === '' ? '' : r.quantity;
+            toastWarning(`الكمية المطلوبة تتجاوز المتاح (${fmt(maxForField, 3)} ${item.unit_name || ''}) — تم تقييدها.`);
         }
-
-        r.quantityBase = qtyBase;
 
         const totalAlloc = getAllocatedQty(itemId);
         const remaining = Math.max(0, num(item.available) - totalAlloc);
         if ($('allocAllocated')) $('allocAllocated').textContent = fmt(totalAlloc, 3);
         if ($('allocRemaining')) $('allocRemaining').textContent = fmt(remaining, 3);
 
+        const finalQty = num(r.quantity);
         const tr = input.closest('tr');
         if (tr) {
             const priceInput = tr.querySelector('.alloc-price-input');
             const totalInput = tr.querySelector('.alloc-total-input');
             const placeholder = tr.querySelector('.price-placeholder');
 
-            if (qtyEntered > 0) {
+            if (finalQty > 0) {
                 if (priceInput) priceInput.classList.remove('d-none');
                 if (totalInput) totalInput.classList.remove('d-none');
                 if (placeholder) placeholder.classList.add('d-none');
@@ -1042,8 +1197,10 @@ document.addEventListener('DOMContentLoaded', () => {
                 if (priceInput) {
                     priceInput.value = priceShown > 0 ? r.price : '';
                     priceInput.classList.toggle('border-danger', priceShown <= 0);
+                    priceInput.classList.toggle('border-warning',
+                        priceShown > 0 && isPriceBelowCost(r, item));
                 }
-                if (totalInput) totalInput.value = (qtyEntered * priceShown) > 0 ? fmt(qtyEntered * priceShown) : '';
+                if (totalInput) totalInput.value = (finalQty * priceShown) > 0 ? fmt(finalQty * priceShown) : '';
             } else {
                 if (priceInput) priceInput.classList.add('d-none');
                 if (totalInput) totalInput.classList.add('d-none');
@@ -1067,10 +1224,15 @@ document.addEventListener('DOMContentLoaded', () => {
         if (raw === '' || num(raw) <= 0) {
             r.quantity = '';
             r.quantityBase = 0;
+            r.invalidConversion = false;
         } else {
             r.quantity = num(raw);
-            r.quantityBase = convertRowToBatchQty(r, item);
+            const base = convertRowToBatchQty(r, item);
+            r.invalidConversion = base === null;
+            r.quantityBase = base === null ? 0 : base;
         }
+
+        enforceAvailable(r, item);
 
         renderAllocationModal();
         renderItems();
@@ -1078,17 +1240,49 @@ document.addEventListener('DOMContentLoaded', () => {
         renderTabs();
     }
 
-    function handleModalPriceInput(input) {
+    function handleModalPriceInput(input, isFinal = false) {
         const itemId = state.modalItemId;
         const rowId = input.dataset.rowId;
+        const item = findItem(itemId);
         const rows = state.rowsByItem[itemId] || [];
         const r = rows.find(x => x.rowId === rowId);
-        if (!r) return;
+        if (!r || !item) return;
 
         r.price = input.value;
         const price = Math.max(0, num(input.value));
         r.priceManuallyEdited = price > 0;
+
+        if (!isFinal) {
+            r._costWarned = false;
+        }
+
         input.classList.toggle('border-danger', price <= 0 && num(r.quantity) > 0);
+
+        const belowCost = isPriceBelowCost(r, item);
+        input.classList.toggle('border-warning', belowCost && price > 0);
+
+        if (isFinal && belowCost && price > 0 && num(r.quantity) > 0 && !r._costWarned) {
+            r._costWarned = true;
+
+            const custName = state.customerInfo[r.customerId]?.name || `#${r.customerId}`;
+            const unitId = chosenUnitIdForRow(r, item);
+            const batchId = batchUnitId(item);
+            const unitName = unitById(unitId)?.UnitName || '';
+            const batchUnitName = unitById(batchId)?.UnitName || '';
+            const sameUnit = String(unitId) === String(batchId);
+
+            const rowCost = costPriceForUnit(unitId, r.unitWeightGrams, item);
+            const originalCost = `${fmt(item.unit_cost)} ${batchUnitName}`.trim();
+
+            const costDisplay = sameUnit || rowCost === null
+                ? originalCost
+                : `${fmt(rowCost)} ${unitName} (الأصلية: ${originalCost})`;
+
+            toastWarning(
+                `⚠️ سعر البيع (${fmt(price)} ${unitName}) أقل من سعر التكلفة ` +
+                `(${costDisplay}) — العميل «${custName}» — الصنف «${item.item_name}».`
+            );
+        }
 
         const tr = input.closest('tr');
         if (tr) {
@@ -1118,8 +1312,17 @@ document.addEventListener('DOMContentLoaded', () => {
         if (!isPieceUnitId(r.unitId)) {
             r.unitWeightGrams = '';
         }
-        r.quantityBase = convertRowToBatchQty(r, item);
 
+        const base = convertRowToBatchQty(r, item);
+        r.invalidConversion = base === null;
+        r.quantityBase = base === null ? 0 : base;
+
+        const { clamped, maxForField } = enforceAvailable(r, item);
+        if (clamped) {
+            toastWarning(`الكمية بعد تغيير الوحدة تتجاوز المتاح — تم تقييدها إلى ${fmt(r.quantity, 3)} (الحد ${fmt(maxForField, 3)}).`);
+        }
+
+        r._costWarned = false;
         syncAutoPrice(r, item);
 
         renderAllocationModal();
@@ -1148,21 +1351,23 @@ document.addEventListener('DOMContentLoaded', () => {
         if (!item || !r) return;
 
         r.unitWeightGrams = input.value;
-        r.quantityBase = convertRowToBatchQty(r, item);
+        const base = convertRowToBatchQty(r, item);
+        r.invalidConversion = base === null;
+        r.quantityBase = base === null ? 0 : base;
 
-        const others = rows
-            .filter(x => x.rowId !== rowId)
-            .reduce((s, x) => s + num(x.quantityBase), 0);
-        const maxForField = Math.max(0, num(item.available) - others);
-
-        if (r.quantityBase > maxForField + 0.000001) {
-            toastWarning(`المكافئ الوزني (${fmt(r.quantityBase, 3)} ${item.unit_name || ''}) يتجاوز المتاح (${fmt(maxForField, 3)}).`);
+        const { clamped, maxForField } = enforceAvailable(r, item);
+        if (clamped) {
+            toastWarning(`المكافئ الوزني يتجاوز المتاح — تم تقييد الكمية إلى ${fmt(r.quantity, 3)} (الحد ${fmt(maxForField, 3)}).`);
         }
 
+        r._costWarned = false;
         syncAutoPrice(r, item);
 
         const tr = input.closest('tr');
         if (tr) {
+            const qtyInput = tr.querySelector('.alloc-input');
+            if (qtyInput && clamped) qtyInput.value = r.quantity === '' ? '' : r.quantity;
+
             const priceInput = tr.querySelector('.alloc-price-input');
             const totalInput = tr.querySelector('.alloc-total-input');
             const curQty = num(r.quantity);
@@ -1170,6 +1375,8 @@ document.addEventListener('DOMContentLoaded', () => {
             if (priceInput) {
                 priceInput.value = curPrice > 0 ? r.price : '';
                 priceInput.classList.toggle('border-danger', curQty > 0 && curPrice <= 0);
+                priceInput.classList.toggle('border-warning',
+                    curQty > 0 && curPrice > 0 && isPriceBelowCost(r, item));
             }
             if (totalInput) {
                 totalInput.value = (curQty * curPrice) > 0 ? fmt(curQty * curPrice) : '';
@@ -1185,11 +1392,48 @@ document.addEventListener('DOMContentLoaded', () => {
         renderTabs();
     }
 
+    // نقل العملاء المضافين في الصنف الحالي إلى الصنف التالي عند الضغط على «التالي»
+    function carryCustomersToTargetItem(sourceItemId, targetItemId) {
+        if (!sourceItemId || !targetItemId || String(sourceItemId) === String(targetItemId)) return 0;
+
+        const sourceRows = state.rowsByItem[sourceItemId] || [];
+        if (!sourceRows.length) return 0;
+
+        const targetItem = findItem(targetItemId);
+        if (!targetItem) return 0;
+
+        const orderedCustomerIds = [];
+        const seenCustomers = new Set();
+        sourceRows.forEach(r => {
+            const cid = parseInt(r.customerId, 10);
+            if (!isNaN(cid) && !seenCustomers.has(cid)) {
+                seenCustomers.add(cid);
+                orderedCustomerIds.push(cid);
+            }
+        });
+
+        state.rowsByItem[targetItemId] = state.rowsByItem[targetItemId] || [];
+        const existingTargetCustomers = new Set(
+            state.rowsByItem[targetItemId].map(r => parseInt(r.customerId, 10))
+        );
+
+        let copiedCount = 0;
+        orderedCustomerIds.forEach(cid => {
+            if (!existingTargetCustomers.has(cid)) {
+                addRowForCustomer(targetItemId, cid);
+                existingTargetCustomers.add(cid);
+                copiedCount++;
+            }
+        });
+
+        return copiedCount;
+    }
+
     function navigateItem(direction) {
         if (!state.modalInvoiceId) return;
 
-        const itemId = state.modalItemId;
-        const emptyNames = getEmptyCustomersForItem(itemId);
+        const currentItemId = state.modalItemId;
+        const emptyNames = getEmptyCustomersForItem(currentItemId);
         if (emptyNames.length > 0) {
             const preview = emptyNames.slice(0, 3).join('، ');
             const more = emptyNames.length > 3 ? ` و${emptyNames.length - 3} آخرين` : '';
@@ -1201,12 +1445,25 @@ document.addEventListener('DOMContentLoaded', () => {
 
         const inv = state.invoices[state.modalInvoiceId];
         if (!inv) return;
-        const idx = inv.items.findIndex(it => it.id == state.modalItemId);
+        const idx = inv.items.findIndex(it => it.id == currentItemId);
         if (idx === -1) return;
         const newIdx = idx + direction;
         if (newIdx < 0 || newIdx >= inv.items.length) return;
-        state.modalItemId = inv.items[newIdx].id;
+
+        const nextItem = inv.items[newIdx];
+        const copiedCount = direction > 0
+            ? carryCustomersToTargetItem(currentItemId, nextItem.id)
+            : 0;
+
+        state.modalItemId = nextItem.id;
         renderAllocationModal();
+        renderItems();
+        renderSummary();
+        renderTabs();
+
+        if (copiedCount > 0) {
+            toastInfo(`تم نقل ${copiedCount} من العملاء إلى الصنف «${nextItem.item_name}».`);
+        }
     }
 
     $('btnPrevItem')?.addEventListener('click', () => navigateItem(-1));
@@ -1510,6 +1767,12 @@ document.addEventListener('DOMContentLoaded', () => {
             return;
         }
 
+        const distDate = $('distributionDate')?.value;
+        if (!distDate) {
+            toastError('تاريخ التوزيع مطلوب.');
+            return;
+        }
+
         const empties = findEmptyAllocations();
         if (empties.length > 0) {
             const first = empties[0];
@@ -1548,6 +1811,7 @@ document.addEventListener('DOMContentLoaded', () => {
             if (!item) continue;
 
             for (const r of (rows || [])) {
+                if (r.isInvoiced) continue;
                 if (num(r.quantity) > 0 && num(r.price) <= 0) {
                     invalidPrice = { mdId, custId: r.customerId, item, cust: state.customerInfo[r.customerId] };
                     break;
@@ -1605,6 +1869,16 @@ document.addEventListener('DOMContentLoaded', () => {
                     errors.push(`${label}: وزن الحبة بالجرام إلزامي عند اختيار وحدة عدّ.`);
                 }
 
+                if (r.invalidConversion) {
+                    errors.push(`${label}: تعذّر تحويل الوحدة — أدخل وزن الحبة بالجرام.`);
+                    return;
+                }
+
+                if (num(r.quantityBase) > num(item.available) + 0.000001) {
+                    errors.push(`${label}: الكمية تتجاوز المتاح (${fmt(item.available, 3)}).`);
+                    return;
+                }
+
                 if (r.isInvoiced) return;
 
                 details.push({
@@ -1633,7 +1907,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
         const payload = {
             id:                state.distributionId,
-            distribution_date: $('distributionDate')?.value,
+            distribution_date: distDate,
             notes:             $('distributionNotes')?.value || null,
             details,
         };
@@ -1681,7 +1955,7 @@ document.addEventListener('DOMContentLoaded', () => {
             await ensureTypesCache();
 
             const invoiceIds = [...new Set((res.details || []).map(d => d.purchase_invoice_id).filter(Boolean))];
-            for (const invId of invoiceIds) {
+            await Promise.all(invoiceIds.map(async invId => {
                 try {
                     const invRes = await api(ROUTES.items(invId) + `?exclude_distribution_id=${encodeURIComponent(id)}`);
                     if (invRes.success) {
@@ -1694,7 +1968,7 @@ document.addEventListener('DOMContentLoaded', () => {
                         };
                     }
                 } catch (e) { /* تخطي */ }
-            }
+            }));
 
             (res.details || []).forEach(d => {
                 if (num(d.quantity) <= 0) return;
@@ -1724,6 +1998,8 @@ document.addEventListener('DOMContentLoaded', () => {
                     priceManuallyEdited: num(d.sale_price) > 0,
                     isInvoiced: !!d.is_invoiced,
                     savedDetailId: d.id,
+                    invalidConversion: false,
+                    _costWarned: false,
                 });
             });
 
