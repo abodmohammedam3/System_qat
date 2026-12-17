@@ -9,46 +9,47 @@ use Illuminate\Support\Facades\Hash;
 class DatabaseSeeder extends Seeder
 {
     /**
-     * بذر قاعدة البيانات: إنشاء حساب مدير النظام (الفحص F-01).
+     * بذر قاعدة البيانات الأساسية للنظام.
      *
-     * الإصلاح الأمني: أُزيلت كلمة المرور الافتراضية المعروفة (Admin@12345).
-     * إن لم تُحدد ADMIN_PASSWORD تُولّد كلمة عشوائية قوية وتُطبع في الطرفية
-     * مرة واحدة، مع رفع علم must_change_password لإجبار تغييرها عند أول دخول.
+     * يزرع دليل الحسابات والأدوار والصلاحيات والشاشات فقط، ويترك جدول
+     * المستخدمين فارغاً عند التثبيت الأول لتظهر شاشة الإعداد الأولي (/setup)
+     * للعميل في المتصفح لإنشاء حساب المدير بنفسه.
+     *
+     * (اختياري للمطورين: لتوليد مستخدم من الطرفية ضع SEED_ADMIN_USER=true في .env)
      */
     public function run(): void
     {
-        $adminEmail = env('ADMIN_EMAIL', 'admin@erp.local');
-
-        // كلمة عشوائية قوية عند غياب ADMIN_PASSWORD — لا كلمات معروفة في الكود
-        $generated   = ! env('ADMIN_PASSWORD');
-        $adminPassword = $generated
-            ? \Illuminate\Support\Str::password(16, symbols: true)
-            : env('ADMIN_PASSWORD');
-
-        User::updateOrCreate(
-            ['email' => $adminEmail],
-            [
-                'name'      => 'مدير النظام',
-                'password'  => Hash::make($adminPassword),
-                'role'      => User::ROLE_ADMIN,
-                'is_active' => true,
-                // إجبار تغييرها من شاشة "تغيير كلمة المرور" عند أول دخول
-                'must_change_password' => $generated,
-            ]
-        );
-
-        if ($generated) {
-            $this->command?->warn('════════════════════');
-            $this->command?->warn('كلمة مرور مدير النظام المولّدة (انسخها الآن — لن تُعرض مرة أخرى):');
-            $this->command?->info("  {$adminPassword}");
-            $this->command?->warn('سيُطلب منك تغييرها إجبارياً عند أول دخول.');
-            $this->command?->warn('════════════════════');
-        }
-
         // دليل الحسابات الكامل (الحسابات النظامية المطلوبة للترحيل)
         $this->call(ChartOfAccountsSeeder::class);
 
-        // الأدوار والصلاحيات الديناميكية (المستوى الثاني)
+        // الأدوار والصلاحيات والشاشات الديناميكية (المستوى الثاني)
         $this->call(RolesPermissionsSeeder::class);
+
+        if (filter_var(env('SEED_ADMIN_USER', false), FILTER_VALIDATE_BOOL)) {
+            $adminEmail    = env('ADMIN_EMAIL', 'admin@erp.local');
+            $generated     = ! env('ADMIN_PASSWORD');
+            $adminPassword = $generated
+                ? \Illuminate\Support\Str::password(16, symbols: true)
+                : env('ADMIN_PASSWORD');
+
+            User::updateOrCreate(
+                ['email' => $adminEmail],
+                [
+                    'name'                 => 'مدير النظام',
+                    'password'             => Hash::make($adminPassword),
+                    'role'                 => User::ROLE_ADMIN,
+                    'is_active'            => true,
+                    'must_change_password' => $generated,
+                ]
+            );
+
+            if ($generated) {
+                $this->command?->warn('════════════════════');
+                $this->command?->warn('كلمة مرور مدير النظام المولّدة (انسخها الآن — لن تُعرض مرة أخرى):');
+                $this->command?->info("  {$adminPassword}");
+                $this->command?->warn('سيُطلب منك تغييرها إجبارياً عند أول دخول.');
+                $this->command?->warn('════════════════════');
+            }
+        }
     }
 }

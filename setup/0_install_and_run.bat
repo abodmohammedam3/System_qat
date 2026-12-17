@@ -316,7 +316,8 @@ call :Log "[OK] Migrations completed."
 
 if "%DB_STATE%"=="EMPTY" (
     set "STEP_NAME=Seed Initial Data"
-    echo [INFO] First installation: creating roles and the admin account...
+    echo [INFO] First installation: seeding chart of accounts, roles, and screens...
+    echo [INFO] Admin account will be created via browser first-time setup (/setup).
     "%PHP_EXE%" artisan db:seed --force >> "%LOG_FILE%" 2>&1
     set "RC=!errorlevel!"
     if !RC! neq 0 (

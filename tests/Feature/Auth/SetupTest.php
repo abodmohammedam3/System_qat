@@ -92,5 +92,17 @@ class SetupTest extends TestCase
 
         $this->assertNull(User::where('email', 'attacker@company.com')->first());
     }
+
+    public function test_database_seeder_leaves_users_empty_so_setup_screen_opens(): void
+    {
+        $this->seed(\Database\Seeders\DatabaseSeeder::class);
+
+        $this->assertSame(0, User::count());
+        $this->assertGreaterThan(0, Role::count());
+        $this->assertCount(count(config('screens', [])), Screen::all());
+
+        $this->get('/')->assertRedirect(route('setup.show'));
+        $this->get('/login')->assertRedirect(route('setup.show'));
+    }
 }
 

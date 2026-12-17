@@ -243,7 +243,8 @@ if "%DB_STATE%"=="NOT_EXISTS" (
 if "%DB_STATE%"=="EMPTY" (
     echo.
     echo [CONFIRM] Database '%DB_DATABASE%' is empty ^(Fresh Installation^).
-    echo           Running Seeders will insert initial system roles/admin account.
+    echo           Running Seeders will insert initial system roles, screens, and chart of accounts.
+    echo           Admin account will be created in the browser on first launch (/setup).
     set /p "RUN_SEED=Run migrations WITH Seeders? (Y/N): "
     if /i "!RUN_SEED!"=="Y" (
         set "STEP_NAME=Fresh Migrate and Seed"
