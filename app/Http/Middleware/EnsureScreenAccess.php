@@ -41,8 +41,8 @@ class EnsureScreenAccess
             return $next($request); // لا شاشة مطابقة — ليس من نطاق هذا الميدلوير
         }
 
-        // الشاشات الأساسية المقفلة (اللوحة والإعدادات) لا تُمنع أبداً
-        if ($screen['locked']) {
+        // لوحة المعلومات لا تُمنع أبداً، وإعدادات النظام لا تُمنع عن مدير النظام
+        if ($screen['key'] === 'dashboard' || ($screen['locked'] && $user->isAdmin())) {
             return $next($request);
         }
 

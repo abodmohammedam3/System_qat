@@ -183,10 +183,12 @@ class UserController extends Controller
 
         $screen = Screen::where('key', $validated['screen'])->firstOrFail();
 
-        if ($screen->locked && $validated['field'] === 'hidden') {
+        if ($screen->locked && $validated['field'] === 'hidden' && ($role->slug === 'admin' || $screen->key === 'dashboard')) {
             return response()->json([
                 'success' => false,
-                'message' => "الشاشة «{$screen->name}» أساسية ولا يمكن إخفاؤها",
+                'message' => $screen->key === 'dashboard'
+                    ? "الشاشة «{$screen->name}» أساسية ولا يمكن إخفاؤها"
+                    : 'لا يمكن إخفاء إعدادات النظام عن مدير النظام',
             ], 422);
         }
 

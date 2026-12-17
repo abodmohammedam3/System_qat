@@ -170,5 +170,56 @@ class DynamicRolesScreensTest extends TestCase
         $accountantRoleId = Role::where('slug', User::ROLE_ACCOUNTANT)->value('id');
         $this->assertSame($accountantRoleId, User::find($rawUserId)?->role_id);
     }
+
+    public function test_system_settings_can_be_hidden_for_non_admin_but_not_admin(): void
+    {
+        $admin = User::create([
+            'name'      => 'مدير النظام',
+            'email'     => 'admin-sys@erp.local',
+            'password'  => Hash::make('Secret@1234'),
+            'role'      => User::ROLE_ADMIN,
+            'is_active' => true,
+        ]);
+
+        $adminRole      = Role::where('slug', User::ROLE_ADMIN)->firstOrFail();
+        $accountantRole = Role::where('slug', User::ROLE_ACCOUNTANT)->firstOrFail();
+
+        // لا يمكن إخفاء إعدادات النظام عن مدير النظام ولا إخفاء لوحة المعلومات
+        $this->actingAs($admin)->putJson("/settings/users/roles/{$adminRole->id}/screen", [
+            'screen' => 'systemSettings',
+            'field'  => 'hidden',
+            'value'  => true,
+        ])->assertStatus(422);
+
+        $this->actingAs($admin)->putJson("/settings/users/roles/{$accountantRole->id}/screen", [
+            'screen' => 'dashboard',
+            'field'  => 'hidden',
+            'value'  => true,
+        ])->assertStatus(422);
+
+        // يمكن إخفاء إعدادات النظام عن الأدوار غير الإدارية (مثل المحاسب)
+        $this->actingAs($admin)->putJson("/settings/users/roles/{$accountantRole->id}/screen", [
+            'screen' => 'systemSettings',
+            'field'  => 'hidden',
+            'value'  => true,
+        ])->assertOk()->assertJsonPath('success', true);
+
+        $accountant = User::create([
+            'name'      => 'محاسب',
+            'email'     => 'acc-sys@erp.local',
+            'password'  => Hash::make('Secret@1234'),
+            'role'      => User::ROLE_ACCOUNTANT,
+            'role_id'   => $accountantRole->id,
+            'is_active' => true,
+        ]);
+
+        // المحاسب يُمنع من فتح إعدادات النظام بـ 403
+        $this->actingAs($accountant)->get('/settings/system')->assertStatus(403);
+
+        // في السايدبار (مثلاً عند فتح لوحة المعلومات)، رابط إعدادات النظام لا يظهر للمحاسب
+        $dashboardRes = $this->actingAs($accountant)->get('/dashboard');
+        $dashboardRes->assertOk();
+        $dashboardRes->assertDontSee('/settings/system');
+    }
 }
 

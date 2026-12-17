@@ -39,11 +39,15 @@ class LoginTest extends TestCase
 
     public function test_guest_is_redirected_from_dashboard_to_login(): void
     {
+        $this->makeAdmin();
+
         $this->get('/dashboard')->assertRedirect(route('login'));
     }
 
     public function test_login_page_is_public(): void
     {
+        $this->makeAdmin();
+
         $this->get('/login')->assertOk();
     }
 

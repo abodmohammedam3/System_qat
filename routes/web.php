@@ -32,6 +32,7 @@ use App\Http\Controllers\Operation\PaymentVoucher\PaymentVoucherApiController;
 use App\Http\Controllers\Operation\PurchaseDistribution\PurchaseDistributionController;
 
 use App\Http\Controllers\Auth\AuthController;
+use App\Http\Controllers\Auth\SetupController;
 use App\Http\Controllers\Admin\UserController;
 use App\Http\Controllers\Sync\SyncApiController;
 use App\Http\Middleware\EnsureSyncToken;
@@ -42,6 +43,9 @@ use App\Http\Middleware\EnsureSyncToken;
 // كل ما عداها محمي بميدلوير EnsureAuthenticated المضاف
 // لمجموعة web في bootstrap/app.php
 // =====================================================
+Route::get('/setup',  [SetupController::class, 'show'])->name('setup.show');
+Route::post('/setup', [SetupController::class, 'store'])->middleware('throttle:10,1')->name('setup.store');
+
 Route::get('/login',  [AuthController::class, 'showLogin'])->name('login');
 Route::post('/login', [AuthController::class, 'login'])->middleware('throttle:10,1')->name('login.attempt');
 Route::post('/logout', [AuthController::class, 'logout'])->name('logout');

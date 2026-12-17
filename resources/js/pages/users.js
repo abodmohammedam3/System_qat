@@ -376,7 +376,7 @@ document.addEventListener('DOMContentLoaded', () => {
                             ${MATRIX_FIELDS.map((f) => {
                                 const isHiddenCell = f.field === 'hidden';
                                 const disabled = isHiddenCell
-                                    ? Boolean(screen.locked)
+                                    ? (screen.key === 'dashboard' || Boolean(screen.locked && role.locked))
                                     : Boolean(role.locked);
                                 const checked  = role.locked
                                     ? (isHiddenCell ? Boolean(st.hidden) : true)

@@ -2,6 +2,7 @@
 
 namespace App\Http\Middleware;
 
+use App\Models\User;
 use Closure;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -25,6 +26,7 @@ class EnsureAuthenticated
     /** المسارات المتاحة للزائر (بدون تسجيل دخول) */
     protected array $guestPaths = [
         'login',
+        'setup',
     ];
 
     public function handle(Request $request, Closure $next): Response
@@ -48,6 +50,10 @@ class EnsureAuthenticated
                     'success' => false,
                     'message' => 'انتهت الجلسة أو لم تسجل الدخول — أعد تحميل الصفحة لتسجيل الدخول',
                 ], 401);
+            }
+
+            if (User::query()->doesntExist()) {
+                return redirect()->route('setup.show');
             }
 
             return redirect()->guest(route('login'));

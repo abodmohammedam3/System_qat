@@ -558,12 +558,14 @@
                 @endif
 
                 {{-- إعدادات النظام — تضمّن الآن تاب المستخدمين والأدوار --}}
+                @if(! in_array('systemSettings', $hiddenScreenKeys ?? [], true))
                 <a href="{{ url('/settings/system') }}"
                    class="d-flex align-items-center gap-3 text-decoration-none rounded-2 px-3 py-2 mt-1
                    {{ request()->is('settings/system*') || request()->is('settings/users*') ? 'bg-success text-white' : 'text-white-50' }}">
                     <i class="bi bi-gear-wide-connected"></i>
                     <span>إعدادات النظام</span>
                 </a>
+                @endif
 
                 {{-- تم نقل رابط "المستخدمون" إلى شاشة إعدادات النظام → تاب "المستخدمون والأدوار" --}}
 

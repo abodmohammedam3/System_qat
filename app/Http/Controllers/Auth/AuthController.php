@@ -17,8 +17,12 @@ use Illuminate\View\View;
  */
 class AuthController extends Controller
 {
-    public function showLogin(): View
+    public function showLogin(): View|RedirectResponse
     {
+        if (User::query()->doesntExist()) {
+            return redirect()->route('setup.show');
+        }
+
         return view('auth.login');
     }
 
