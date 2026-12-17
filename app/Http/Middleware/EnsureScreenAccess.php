@@ -4,6 +4,7 @@ namespace App\Http\Middleware;
 
 use App\Models\Screen;
 use App\Models\User;
+use App\Services\SystemAccessSyncService;
 use Closure;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
@@ -132,8 +133,13 @@ class EnsureScreenAccess
     /** إيجاد الشاشة المطابقة للمسار مع حالة الدور عليها. */
     private function matchScreen(string $path, User $user): ?array
     {
-        static $screensRegistry = null;
-        if ($screensRegistry === null) {
+        $screensRegistry = Screen::query()
+            ->orderBy('sort')
+            ->get(['id', 'key', 'name', 'locked'])
+            ->keyBy('key');
+
+        if ($screensRegistry->isEmpty()) {
+            app(SystemAccessSyncService::class)->ensureSynced();
             $screensRegistry = Screen::query()
                 ->orderBy('sort')
                 ->get(['id', 'key', 'name', 'locked'])

@@ -2,9 +2,11 @@
 
 namespace App\Models;
 
+use App\Services\SystemAccessSyncService;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Foundation\Auth\User as Authenticatable;
 use Illuminate\Notifications\Notifiable;
+use Illuminate\Support\Facades\Schema;
 
 /**
  * نموذج المستخدم — كان مفقوداً بالكامل من المشروع (الفحص F-01):
@@ -17,6 +19,33 @@ class User extends Authenticatable
 {
     /** @use HasFactory<\Database\Factories\UserFactory> */
     use HasFactory, Notifiable;
+
+    /**
+     * ربط المستخدم تلقائياً بالدور الديناميكي (role_id) عند الإنشاء أو التحديث
+     * البرمجي حتى لو تم تمرير عمود role النصي فقط أو كانت قاعدة البيانات فارغة.
+     */
+    protected static function booted(): void
+    {
+        static::saving(function (User $user) {
+            if (! Schema::hasTable('roles') || ! Schema::hasColumn('users', 'role_id')) {
+                return;
+            }
+
+            if (! $user->role_id && $user->role) {
+                app(SystemAccessSyncService::class)->ensureSynced();
+
+                $roleId = Role::query()->where('slug', $user->role)->value('id');
+                if ($roleId) {
+                    $user->role_id = $roleId;
+                }
+            } elseif ($user->role_id && ! $user->role) {
+                $slug = Role::query()->where('id', $user->role_id)->value('slug');
+                if ($slug) {
+                    $user->role = $slug;
+                }
+            }
+        });
+    }
 
     /**
      * المستوى الثاني — الدور الديناميكي من قاعدة البيانات.

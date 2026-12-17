@@ -7,6 +7,7 @@ use App\Models\User;
 use App\Models\Role;
 use App\Models\Permission;
 use App\Models\Screen;
+use App\Services\SystemAccessSyncService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Hash;
@@ -35,6 +36,8 @@ class UserController extends Controller
 
     public function list(): JsonResponse
     {
+        app(SystemAccessSyncService::class)->ensureSynced();
+
         $users = User::query()
             ->orderBy('id')
             ->get(['id', 'name', 'email', 'role', 'role_id', 'is_active', 'last_login_at', 'created_at']);
@@ -110,6 +113,8 @@ class UserController extends Controller
      */
     public function rolesMatrix(): JsonResponse
     {
+        app(SystemAccessSyncService::class)->syncAll();
+
         $roles = Role::query()
             ->with('screens:id,key')
             ->orderBy('id')
@@ -210,6 +215,8 @@ class UserController extends Controller
             'slug'      => str($validated['name'])->slug('_')->toString() ?: 'role_'.time(),
             'is_system' => false,
         ]);
+
+        app(SystemAccessSyncService::class)->seedDefaultScreensForRole($role);
 
         return response()->json([
             'success' => true,
