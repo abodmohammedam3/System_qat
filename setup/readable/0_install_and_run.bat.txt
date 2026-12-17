@@ -93,21 +93,34 @@ if !RC! neq 0 (
 )
 call :Log "[OK] PHP: !PHP_VER_OUT!"
 
-:: --- 4. Composer ---
-set "STEP_NAME=Install Composer"
+:: --- 4-5. Composer/Node are needed ONLY when the package does not include vendor/build ---
 set "COMPOSER_EXE="
+set "NPM_EXE="
+set "NEED_COMPOSER=0"
+set "NEED_NODE=0"
+if not exist "%SRC_PROJECT%\vendor\autoload.php" set "NEED_COMPOSER=1"
+if not exist "%SRC_PROJECT%\public\build\manifest.json" set "NEED_NODE=1"
+
+if "%NEED_COMPOSER%"=="1" goto :composer_needed
+call :Log "[OK] Bundled vendor\autoload.php found. Composer is not required."
+goto :composer_done
+:composer_needed
+set "STEP_NAME=Install Composer"
 for /f "tokens=1,* delims==" %%A in ('powershell -NoProfile -ExecutionPolicy Bypass -File "%HELPERS_DIR%\install_helper.ps1" -Action ensure-composer -PhpExe "%PHP_EXE%" 2^>^&1') do (
     if /i "%%A"=="COMPOSER_EXE" set "COMPOSER_EXE=%%B"
 )
 if "%COMPOSER_EXE%"=="" (
-    call :FailStep "%STEP_NAME%" "Composer is missing and could not be installed (check the internet connection)." 1
+    call :FailStep "%STEP_NAME%" "vendor\autoload.php is missing and Composer could not be installed (offline package must include vendor)." 1
     exit /b 1
 )
 call :Log "[OK] Composer: %COMPOSER_EXE%"
+:composer_done
 
-:: --- 5. Node.js (only needed to build the frontend) ---
+if "%NEED_NODE%"=="1" goto :node_needed
+call :Log "[OK] Bundled public\build\manifest.json found. Node.js is not required."
+goto :node_done
+:node_needed
 set "STEP_NAME=Install Node.js"
-set "NPM_EXE="
 for /f "tokens=1,* delims==" %%A in ('powershell -NoProfile -ExecutionPolicy Bypass -File "%HELPERS_DIR%\install_helper.ps1" -Action ensure-node 2^>^&1') do (
     if /i "%%A"=="NPM_EXE" set "NPM_EXE=%%B"
 )
@@ -117,6 +130,7 @@ if "%NPM_EXE%"=="" (
 ) else (
     call :Log "[OK] Node/NPM: %NPM_EXE%"
 )
+:node_done
 
 :: --- 6. Copy the project to the install path ---
 set "STEP_NAME=Place Project Files"
@@ -124,9 +138,13 @@ if /i "%SRC_PROJECT%"=="%INSTALL_DIR%" (
     set "PROJECT_DIR=%INSTALL_DIR%"
     call :Log "[OK] Project already installed at %PROJECT_DIR%"
 ) else (
+    if exist "%INSTALL_DIR%\artisan" if exist "%INSTALL_DIR%\.env" (
+        call :FailStep "%STEP_NAME%" "An existing System_qat installation was detected at %INSTALL_DIR%. Installation stopped to protect existing files and DATA. Use System_qat_Launcher.bat to run it, or the update tools to update it." 2
+        exit /b 2
+    )
     echo [INFO] Copying project to %INSTALL_DIR% ...
     if not exist "%INSTALL_DIR%\" mkdir "%INSTALL_DIR%" >nul 2>&1
-    robocopy "%SRC_PROJECT%" "%INSTALL_DIR%" /E /COPY:DAT /R:2 /W:2 /NP /NFL /NDL /XF *.log /XD .git node_modules .phpunit.cache >> "%LOG_FILE%" 2>&1
+    robocopy "%SRC_PROJECT%" "%INSTALL_DIR%" /E /COPY:DAT /R:2 /W:2 /NP /NFL /NDL /XF *.log *.sql *.sqlite *.zip *.exe .env .env.testing .env.backup* .env.production .env.local update_token.txt .patch_base.txt .phpunit.result.cache /XD .git node_modules tests scripts .freebuff .cloud-attachments .phpunit.cache setup\dist_updates setup\patch setup\keys storage\backups storage\logs storage\diagnostics storage\app\runtime storage\app\worker storage\app\private storage\app\public bootstrap\cache storage\framework\cache storage\framework\sessions storage\framework\views public\storage >> "%LOG_FILE%" 2>&1
     set "RC=!errorlevel!"
     if !RC! GEQ 8 (
         call :FailStep "%STEP_NAME%" "Copy to %INSTALL_DIR% failed (robocopy code !RC!)." !RC!
@@ -138,6 +156,9 @@ if /i "%SRC_PROJECT%"=="%INSTALL_DIR%" (
 if not exist "%PROJECT_DIR%\artisan" (
     call :FailStep "%STEP_NAME%" "artisan missing in %PROJECT_DIR%" 1
     exit /b 1
+)
+for %%D in ("storage\logs" "storage\framework\cache\data" "storage\framework\sessions" "storage\framework\views" "storage\app\private" "storage\app\public" "storage\app\runtime" "bootstrap\cache") do (
+    if not exist "%PROJECT_DIR%\%%~D\" mkdir "%PROJECT_DIR%\%%~D" >nul 2>&1
 )
 
 :: --- 7. MySQL server must be running ---
@@ -345,7 +366,10 @@ if !RC! neq 0 (
     call :FailStep "%STEP_NAME%" "Cannot write storage\app\runtime. Check folder permissions." !RC!
     exit /b 1
 )
-powershell -NoProfile -ExecutionPolicy Bypass -File "%HELPERS_DIR%\install_helper.ps1" -Action write-version -ProjectDir "%PROJECT_DIR%" -Version "%TOOL_VERSION%" -SourceRef "one-click-installer" >> "%LOG_FILE%" 2>&1
+set "APP_VERSION=3.1.0"
+if exist "%SRC_PROJECT%\VERSION" set /p APP_VERSION=<"%SRC_PROJECT%\VERSION"
+if "%APP_VERSION%"=="" set "APP_VERSION=3.1.0"
+powershell -NoProfile -ExecutionPolicy Bypass -File "%HELPERS_DIR%\install_helper.ps1" -Action write-version -ProjectDir "%PROJECT_DIR%" -Version "%APP_VERSION%" -SourceRef "one-click-installer" >> "%LOG_FILE%" 2>&1
 
 :: --- 16. Desktop shortcut ---
 set "STEP_NAME=Create Desktop Shortcut"

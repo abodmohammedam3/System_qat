@@ -323,6 +323,164 @@ switch ($cmd) {
         echo 'BACKUP_SIZE=' . filesize($outFile) . "\n";
         exit(0);
 
+    case 'db-info':
+        $cfg = getDbConfig($projectDir);
+        try {
+            $pdo = createPdo($cfg, true);
+            $serverVersion = (string)$pdo->query('SELECT VERSION()')->fetchColumn();
+            $stmtTables = $pdo->prepare('SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = ?');
+            $stmtTables->execute([$cfg['database']]);
+            $tableCount = (int)$stmtTables->fetchColumn();
+            $migrationCount = 0;
+            $stmtMig = $pdo->prepare("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'migrations'");
+            $stmtMig->execute([$cfg['database']]);
+            if ((int)$stmtMig->fetchColumn() > 0) {
+                $migrationCount = (int)$pdo->query('SELECT COUNT(*) FROM `migrations`')->fetchColumn();
+            }
+            echo 'DB_CONNECTED=1' . "\n";
+            echo 'DB_SERVER_VERSION=' . $serverVersion . "\n";
+            echo 'DB_NAME=' . $cfg['database'] . "\n";
+            echo 'TABLE_COUNT=' . $tableCount . "\n";
+            echo 'MIGRATION_COUNT=' . $migrationCount . "\n";
+            exit(0);
+        } catch (Throwable $e) {
+            fwrite(STDERR, 'Database info failed: ' . $e->getMessage() . "\n");
+            exit(25);
+        }
+
+    case 'create-db-named':
+        $name = $argv[3] ?? '';
+        if ($name === '' || !preg_match('/^[a-zA-Z0-9_]+$/', $name)) {
+            fwrite(STDERR, "Invalid database name.\n");
+            exit(23);
+        }
+        $cfg = getDbConfig($projectDir);
+        try {
+            $pdo = createPdo($cfg, false);
+            $pdo->exec('CREATE DATABASE IF NOT EXISTS `' . $name . '` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci');
+            echo "DB_CREATED=$name\n";
+            exit(0);
+        } catch (Throwable $e) {
+            fwrite(STDERR, 'Failed to create test database: ' . $e->getMessage() . "\n");
+            exit(24);
+        }
+
+    case 'drop-db-named':
+        $name = $argv[3] ?? '';
+        if ($name === '' || !preg_match('/^sq_restore_test_[a-zA-Z0-9_]+$/', $name)) {
+            fwrite(STDERR, "Refusing to drop database: only sq_restore_test_* names are allowed.\n");
+            exit(26);
+        }
+        $cfg = getDbConfig($projectDir);
+        try {
+            $pdo = createPdo($cfg, false);
+            $pdo->exec('DROP DATABASE IF EXISTS `' . $name . '`');
+            echo "DB_DROPPED=$name\n";
+            exit(0);
+        } catch (Throwable $e) {
+            fwrite(STDERR, 'Failed to drop test database: ' . $e->getMessage() . "\n");
+            exit(27);
+        }
+
+    case 'table-count-named':
+        $name = $argv[3] ?? '';
+        if ($name === '' || !preg_match('/^[a-zA-Z0-9_]+$/', $name)) {
+            fwrite(STDERR, "Invalid database name.\n");
+            exit(23);
+        }
+        $cfg = getDbConfig($projectDir);
+        try {
+            $pdo = createPdo($cfg, false);
+            $stmt = $pdo->prepare('SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = ?');
+            $stmt->execute([$name]);
+            echo 'TABLE_COUNT=' . (int)$stmt->fetchColumn() . "\n";
+            exit(0);
+        } catch (Throwable $e) {
+            fwrite(STDERR, 'Table count failed: ' . $e->getMessage() . "\n");
+            exit(28);
+        }
+
+    case 'restore-db':
+        $mysqlExe = $argv[3] ?? '';
+        $sqlFile = $argv[4] ?? '';
+        $targetDb = $argv[5] ?? '';
+        if ($mysqlExe === '' || !is_file($mysqlExe)) {
+            fwrite(STDERR, "mysql.exe path invalid.\n");
+            exit(30);
+        }
+        if ($sqlFile === '' || !is_file($sqlFile)) {
+            fwrite(STDERR, "SQL backup file not found.\n");
+            exit(30);
+        }
+        $cfg = getDbConfig($projectDir);
+        if ($targetDb !== '') {
+            if (!preg_match('/^sq_restore_test_[a-zA-Z0-9_]+$/', $targetDb)) {
+                fwrite(STDERR, "Target database must start with sq_restore_test_ for restore tests.\n");
+                exit(26);
+            }
+            $cfg['database'] = $targetDb;
+        }
+        if ($cfg['database'] === '') {
+            fwrite(STDERR, "DB_DATABASE is empty in .env\n");
+            exit(20);
+        }
+        $tmpCnf = tempnam(sys_get_temp_dir(), 'sq_my_');
+        if ($tmpCnf === false) {
+            fwrite(STDERR, "Could not create temporary MySQL config file.\n");
+            exit(32);
+        }
+        $cnfContent = "[client]\n"
+            . 'host=' . $cfg['host'] . "\n"
+            . 'port=' . $cfg['port'] . "\n"
+            . 'user=' . $cfg['username'] . "\n"
+            . 'password="' . str_replace(['\\', '"'], ['\\\\', '\\"'], $cfg['password']) . "\"\n";
+        file_put_contents($tmpCnf, $cnfContent);
+        if (DIRECTORY_SEPARATOR === '\\') {
+            $user = getenv('USERNAME') ?: '';
+            if ($user !== '') {
+                @exec('icacls ' . escapeshellarg($tmpCnf) . ' /inheritance:r /grant:r ' . escapeshellarg($user . ':F') . ' >NUL 2>&1');
+            }
+        } else {
+            @chmod($tmpCnf, 0600);
+        }
+        $cmdLine = escapeshellarg($mysqlExe)
+            . ' --defaults-extra-file=' . escapeshellarg($tmpCnf)
+            . ' --default-character-set=utf8mb4 '
+            . escapeshellarg($cfg['database']);
+        $descriptors = [
+            0 => ['file', $sqlFile, 'r'],
+            1 => ['pipe', 'w'],
+            2 => ['pipe', 'w'],
+        ];
+        $proc = proc_open($cmdLine, $descriptors, $pipes);
+        $exitCode = 1;
+        $outText = '';
+        $errText = '';
+        if (is_resource($proc)) {
+            $outText = stream_get_contents($pipes[1]);
+            $errText = stream_get_contents($pipes[2]);
+            fclose($pipes[1]);
+            fclose($pipes[2]);
+            $exitCode = proc_close($proc);
+        }
+        @unlink($tmpCnf);
+        if ($exitCode !== 0) {
+            fwrite(STDERR, "mysql import failed (code $exitCode): " . trim($errText . ' ' . $outText) . "\n");
+            exit(34);
+        }
+        try {
+            $pdo = createPdo($cfg, true);
+            $pdo->query('SELECT 1');
+        } catch (Throwable $e) {
+            fwrite(STDERR, 'Restore verification failed: ' . $e->getMessage() . "\n");
+            exit(35);
+        }
+        echo "RESTORE_OK\n";
+        if (trim($errText) !== '') {
+            echo 'RESTORE_NOTES=' . trim($errText) . "\n";
+        }
+        exit(0);
+
     case 'health-check':
         // Verify Laravel DB connection + Vite manifest
         $manifest = $projectDir . DIRECTORY_SEPARATOR . 'public' . DIRECTORY_SEPARATOR . 'build' . DIRECTORY_SEPARATOR . 'manifest.json';

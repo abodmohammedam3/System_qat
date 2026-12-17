@@ -304,39 +304,23 @@ for %%C in ("optimize:clear" "config:cache" "route:cache" "view:cache") do (
 )
 call :Log "[OK] Storage link & caches verified."
 
-:: --- 11. Check Port Availability & Start Development Server ---
+:: --- 11. Start via the unified launcher (MySQL, duplicate check, port conflict, HTTP check) ---
 set "STEP_NAME=Start Local Server"
-powershell -NoProfile -ExecutionPolicy Bypass -File "%HELPERS_DIR%\patch_helper.ps1" -Action check-port-free -Port %APP_PORT% >nul 2>&1
-set "RC=!errorlevel!"
-if !RC! neq 0 (
-    popd
-    call :FailStep "%STEP_NAME%" "Port %APP_PORT% is already in use by another application! Free port %APP_PORT% or change APP_PORT." !RC!
-    exit /b 1
-)
-
-echo [INFO] Starting Laravel development server (artisan serve) on port %APP_PORT%...
-echo [NOTE] artisan serve is for local use, not a permanent Windows service.
-start "System_qat Server (%APP_PORT%)" /min cmd /c "cd /d "%PROJECT_DIR%" && "%PHP_EXE%" artisan serve --host=127.0.0.1 --port=%APP_PORT%"
-timeout /t 3 /nobreak >nul
-
-:: --- 12. Real HTTP Health Check Before Opening Browser ---
-set "STEP_NAME=HTTP Health Check"
-set "LAUNCH_URL=http://127.0.0.1:%APP_PORT%"
-powershell -NoProfile -ExecutionPolicy Bypass -File "%HELPERS_DIR%\patch_helper.ps1" -Action http-health-check -Url "%LAUNCH_URL%" >> "%LOG_FILE%" 2>&1
-set "RC=!errorlevel!"
-if !RC! neq 0 (
-    popd
-    call :FailStep "%STEP_NAME%" "Server did not respond with HTTP 2xx/3xx at %LAUNCH_URL%." !RC!
-    exit /b 1
-)
-call :Log "[OK] HTTP health check passed at %LAUNCH_URL%"
-
 popd
-if not "%SQ_NO_OPEN_BROWSER%"=="1" start "" "%LAUNCH_URL%"
+set "LAUNCH_ARGS="
+if "%SQ_NO_OPEN_BROWSER%"=="1" set "LAUNCH_ARGS=-NoBrowser"
+if "%SQ_NO_PAUSE%"=="1" set "LAUNCH_ARGS=%LAUNCH_ARGS% -NoUI"
+powershell -NoProfile -ExecutionPolicy Bypass -File "%HELPERS_DIR%\launcher.ps1" -Action start %LAUNCH_ARGS% >> "%LOG_FILE%" 2>&1
+set "RC=!errorlevel!"
+if !RC! neq 0 (
+    call :FailStep "%STEP_NAME%" "The unified launcher could not start the system. Read storage\logs\launcher.log." !RC!
+    exit /b 1
+)
+call :Log "[OK] System_qat is running and verified by the unified launcher."
 
 echo.
 echo ============================================================================
-echo   SUCCESS: System_qat is running and verified at %LAUNCH_URL%
+echo   SUCCESS: System_qat is running and verified.
 echo   Log File: %LOG_FILE%
 echo   Note: To enable automatic background backups, run:
 echo         setup\worker\install-backup-worker.bat (as Administrator)

@@ -37,6 +37,9 @@ param(
     [string]$BackupDir = "",
     [string]$PatchDir = "",
     [string]$Version = "0.0.0",
+    [string]$Build = "",
+    [string]$PackageId = "",
+    [string]$DbVersion = "",
     [string]$SourceRef = "",
     [int]$Port = 8000,
     [int]$TimeoutSec = 20,
@@ -180,34 +183,85 @@ switch ($Action) {
 
         if (-not (Test-Path ($ini + ".sq_backup"))) { Copy-Item $ini ($ini + ".sq_backup") -Force }
 
-        $needed = @("pdo_mysql", "mysqli", "mbstring", "openssl", "tokenizer", "xml", "ctype",
-            "json", "bcmath", "fileinfo", "curl", "gd", "zip", "exif")
-        $lines = Get-Content -Path $ini
+        # Native commands can write warnings to stderr (for example "Module already loaded").
+        # Do not let Windows PowerShell treat stderr as a terminating error.
+        $oldEap = $ErrorActionPreference
+        $ErrorActionPreference = "Continue"
+        try {
+            $modOut = & $PhpExe -m 2>$null
+        } finally {
+            $ErrorActionPreference = $oldEap
+        }
+        $loaded = @()
+        foreach ($m in @($modOut)) {
+            $mv = ("$m").Trim().ToLowerInvariant()
+            if ($mv -and $mv -notmatch '^\[' -and $mv -notmatch 'warning') { $loaded += $mv }
+        }
+
+        $needed = @("pdo_mysql", "mysqli", "mbstring", "openssl", "curl", "zip", "gd",
+            "tokenizer", "xml", "ctype", "json", "bcmath", "fileinfo", "exif")
+        $extDir = Join-Path $phpRoot "ext"
+        $lines = @(Get-Content -Path $ini)
         $changed = $false
+        $enabledNow = @()
+
+        # Only add/enable an extension when PHP does not already provide it.
         foreach ($ext in $needed) {
-            $pattern = '^\s*;\s*extension\s*=\s*(php_)?' + [regex]::Escape($ext) + '(\.dll)?\s*$'
+            if ($loaded -contains $ext.ToLowerInvariant()) { continue }
+            $activePattern = '^\s*extension\s*=\s*"?(php_)?' + [regex]::Escape($ext) + '(\.dll)?"?\s*(;.*)?$'
+            $hasActive = $false
             for ($i = 0; $i -lt $lines.Count; $i++) {
-                if ($lines[$i] -match $pattern) {
+                if ($lines[$i] -match $activePattern) { $hasActive = $true; break }
+            }
+            if ($hasActive) { continue }
+            $dll = Join-Path $extDir ("php_" + $ext + ".dll")
+            if (-not (Test-Path -LiteralPath $dll)) { continue }
+
+            # Prefer a real commented directive (;extension=gd), never the documentation example (;   extension=...).
+            $commentPattern = '^\s*;\s?extension\s*=\s*"?(php_)?' + [regex]::Escape($ext) + '(\.dll)?"?\s*(;.*)?$'
+            $placed = $false
+            for ($i = 0; $i -lt $lines.Count; $i++) {
+                if ($lines[$i] -match $commentPattern) {
                     $lines[$i] = "extension=$ext"
+                    $placed = $true
                     $changed = $true
+                    break
                 }
             }
+            if (-not $placed) {
+                $lines += "extension=$ext"
+                $changed = $true
+            }
+            $enabledNow += $ext
+            $loaded += $ext.ToLowerInvariant()
         }
         if (-not ($lines -match '^\s*extension_dir\s*=')) {
-            $lines += 'extension_dir="' + (Join-Path $phpRoot "ext") + '"'
+            $lines += 'extension_dir="' + $extDir + '"'
             $changed = $true
         }
         if ($changed) { [System.IO.File]::WriteAllLines($ini, $lines) }
 
-        $mods = & $PhpExe -m 2>&1
+        $oldEap = $ErrorActionPreference
+        $ErrorActionPreference = "Continue"
+        try {
+            $modOut2 = & $PhpExe -m 2>$null
+        } finally {
+            $ErrorActionPreference = $oldEap
+        }
+        $mods = @()
+        foreach ($m in @($modOut2)) {
+            $mv = ("$m").Trim()
+            if ($mv -and $mv -notmatch '^\[' -and $mv -notmatch 'Warning') { $mods += $mv }
+        }
         $missing = @()
-        foreach ($ext in @("pdo_mysql", "mbstring", "openssl", "tokenizer", "xml", "ctype", "bcmath", "fileinfo")) {
+        foreach ($ext in @("pdo_mysql", "mbstring", "openssl", "tokenizer", "xml", "ctype", "bcmath", "fileinfo", "curl", "zip", "gd")) {
             if (-not ($mods -match ("^" + [regex]::Escape($ext) + "$"))) { $missing += $ext }
         }
         if ($missing.Count -gt 0) {
             Write-Output ("MISSING_EXTENSIONS=" + ($missing -join ","))
             exit 4
         }
+        if ($enabledNow.Count -gt 0) { Write-Output ("EXTENSIONS_ENABLED=" + ($enabledNow -join ",")) }
         Write-Output "PHP_READY=$PhpExe"
         exit 0
     }
@@ -361,10 +415,14 @@ cd /d "$ProjectDir"
         & schtasks.exe /delete /tn "LaravelQueueWorker_ERP_Q" /f 2>&1 | Out-Null
         & schtasks.exe /delete /tn "LaravelScheduler_ERP_Q" /f 2>&1 | Out-Null
 
-        & schtasks.exe /create /tn "LaravelQueueWorker_ERP_Q" /tr "wscript.exe \`"$(Join-Path $workerDir 'start-hidden.vbs')\`"" /sc onstart /delay 0001:00 /ru SYSTEM /rl HIGHEST /f 2>&1 | Out-Null
+        $workerVbs = Join-Path $workerDir 'start-hidden.vbs'
+        $workerTr = 'wscript.exe "' + $workerVbs + '"'
+        & schtasks.exe /create /tn "LaravelQueueWorker_ERP_Q" /tr $workerTr /sc onstart /delay 0001:00 /ru SYSTEM /rl HIGHEST /f 2>&1 | Out-Null
         if ($LASTEXITCODE -ne 0) { Write-Output "WORKER_TASK_FAILED"; exit 4 }
 
-        & schtasks.exe /create /tn "LaravelScheduler_ERP_Q" /tr "`"$(Join-Path $workerDir 'run-scheduler.bat')`"" /sc minute /mo 1 /ru SYSTEM /rl HIGHEST /f 2>&1 | Out-Null
+        $schedulerBat = Join-Path $workerDir 'run-scheduler.bat'
+        $schedulerTr = '"' + $schedulerBat + '"'
+        & schtasks.exe /create /tn "LaravelScheduler_ERP_Q" /tr $schedulerTr /sc minute /mo 1 /ru SYSTEM /rl HIGHEST /f 2>&1 | Out-Null
         if ($LASTEXITCODE -ne 0) { Write-Output "SCHEDULER_TASK_FAILED"; exit 5 }
 
         & schtasks.exe /run /tn "LaravelQueueWorker_ERP_Q" 2>&1 | Out-Null
@@ -428,7 +486,10 @@ End If
         $obj = [PSCustomObject]@{
             product    = "System_qat"
             version    = $Version
+            build      = $Build
+            package_id = $PackageId
             source     = $SourceRef
+            db_version = $DbVersion
             applied_at = (Get-Date).ToString("o")
         }
         $json = $obj | ConvertTo-Json

@@ -49,3 +49,6 @@ yarn-error.log
 /setup/install_log.txt
 /setup/setup_launch_log.txt
 /setup/patch_update_log.txt
+
+# Setup signing keys / local update staging
+/setup/keys/
