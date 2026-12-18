@@ -67,9 +67,17 @@
         if (!state.modal && window.bootstrap && typeof window.bootstrap.Modal === 'function') {
             state.modal = window.bootstrap.Modal.getOrCreateInstance(modalEl);
         }
-        if (state.modal) state.modal.show();
+        if (state.modal) {
+            state.modal.show();
 
-        setTimeout(() => nameInput?.focus(), 250);
+            // التركيز على حقل الاسم بعد اكتمال ظهور النافذة (Bootstrap يسحب التركيز أثناء الحركة)
+            if (modalEl && !modalEl.dataset.quickFocusBound) {
+                modalEl.dataset.quickFocusBound = '1';
+                modalEl.addEventListener('shown.bs.modal', () => {
+                    document.getElementById('quickEntityName')?.focus();
+                });
+            }
+        }
     }
 
     async function submitQuickEntity() {

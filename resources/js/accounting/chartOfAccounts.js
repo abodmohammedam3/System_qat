@@ -1466,7 +1466,8 @@
                 showToast(data.message || 'تم حفظ الحساب بنجاح');
                 accountModal.hide();
 
-                await reloadAccountsTable();
+                // الطلب 2: إظهار الحساب المحفوظ تحت أبيه وتمييزه بعد إعادة التحميل
+                await reloadAccountsTable(data.account?.accountID ?? null);
 
             } catch (error) {
                 console.error(error);
@@ -2469,7 +2470,7 @@ function isExternalAccount(account) {
         // إعادة تحميل الشجرة
         // =================================================
 
-        async function reloadAccountsTable() {
+        async function reloadAccountsTable(focusAccountId = null) {
             if (!accountsTreeBody) return;
 
             const openIds = new Set(
@@ -2530,6 +2531,39 @@ function isExternalAccount(account) {
                     renderEmptyTreeMessage();
                     renderPagination(0);
                     return;
+                }
+
+                // الطلب 2: فتح سلسلة الآباء وتمييز الحساب الجديد/المحفوظ
+                if (focusAccountId !== null) {
+                    const target = accounts.find(function (account) {
+                        return String(account.accountID) === String(focusAccountId);
+                    });
+
+                    if (target) {
+                        let parentId = target.accParent;
+
+                        while (parentId) {
+                            const parent = accounts.find(function (account) {
+                                return String(account.accountID) === String(parentId);
+                            });
+
+                            if (!parent) break;
+
+                            parent.__open = true;
+                            parentId = parent.accParent;
+                        }
+
+                        selectedAccountId = String(target.accountID);
+
+                        const visible = getVisibleAccounts();
+                        const index = visible.findIndex(function (account) {
+                            return String(account.accountID) === String(target.accountID);
+                        });
+
+                        if (index >= 0) {
+                            currentPage = Math.floor(index / pageSize) + 1;
+                        }
+                    }
                 }
 
                 renderTree();

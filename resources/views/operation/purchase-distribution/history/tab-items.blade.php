@@ -41,7 +41,7 @@
                 </div>
                 <div class="col">
                     <div class="bg-white rounded-2 py-1">
-                        <div class="text-muted" style="font-size:0.72rem;">المتبقي</div>
+                        <div class="text-muted" style="font-size:0.72rem;">الرصيد</div>
                         <div class="fw-bold text-success" id="itmRemaining">0</div>
                     </div>
                 </div>

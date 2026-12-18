@@ -136,14 +136,14 @@
                         </div>
 
 
-                        {{-- 4 - نوع الحساب --}}
+                        {{-- 4 - تصنيف الحساب --}}
                         <div class="col-md-6">
 
                             <label
                                 for="accTypeID"
                                 class="form-label"
                             >
-                                نوع الحساب
+                                تصنيف الحساب
                             </label>
 
                             <select
