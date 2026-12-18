@@ -40,6 +40,11 @@ class TypeController extends Controller
         if ($full) {
             $types = Cache::remember(TYPES_LIST_CACHE_KEY, 300, fn () => $this->service->allForView());
 
+            // نوافذ الاختيار تطلب active_only=1 لإخفاء الأنواع المعطلة من الإنشاء الجديد
+            if ($request->boolean('active_only')) {
+                $types = $types->filter(fn ($t) => (int) $t->is_active === 1)->values();
+            }
+
             return response()->json([
                 'success' => true,
                 'data'    => TypeResource::collection($types),

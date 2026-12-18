@@ -50,6 +50,7 @@
 </div>
 
 @include('shared.lookup-modal')
+@include('shared.quick-entity-modal')
 
 {{-- ✅ نافذة البحث عن فاتورة بيع — ملف واحد فقط (search.blade.php)
      كان هناك نسخة مكررة هنا بنفس id بدون عمود «ت» (colspan=8)،

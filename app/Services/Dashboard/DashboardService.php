@@ -597,13 +597,16 @@ class DashboardService
     }
 
     /**
-     * سعر صرف الريال السعودي (coinsCode = 'RSA') من جدول coins.
+     * سعر صرف الريال السعودي (coinsCode = 'SAR'، مع توافق خلفي لـ'RSA') من جدول coins.
      * العملة الأساسية للنظام (coinsSystem = 1) هي اليمني بسعر 1،
-     * فالتحويل للسعودي = المبلغ الأساسي ÷ سعر صرف RSA.
+     * فالتحويل للسعودي = المبلغ الأساسي ÷ سعر صرف SAR.
      */
     private function sarExchangeRate(): float
     {
-        return (float) (Coin::query()->where('coinsCode', 'RSA')->value('coinsExchangeRate') ?: 0);
+        return (float) (Coin::query()
+            ->whereIn('coinsCode', ['SAR', 'RSA'])
+            ->orderByRaw("CASE WHEN coinsCode = 'SAR' THEN 0 ELSE 1 END")
+            ->value('coinsExchangeRate') ?: 0);
     }
 
     /**

@@ -784,11 +784,19 @@ class PurchaseDistributionController extends Controller
             'details.customer',
             'details.type',
             'details.unit',
-            'details.purchaseInvoice',
+            'details.purchaseInvoice.coin',
+            'details.purchaseInvoice.supplierAccount:accountID,accName',
             'details.movementDetail.item',
             'details.movementDetail.type',
             'details.movementDetail.unit',
         ])->findOrFail($id);
+
+        $detailsSuppliers = $dist->details
+            ->mapWithKeys(fn ($d) => [
+                $d->purchase_invoice_id => $d->purchaseInvoice?->supplierAccount?->accName,
+            ])
+            ->filter()
+            ->all();
 
         $rows = $dist->details->map(fn ($d) => [
             'id'                  => $d->getKey(),
@@ -837,12 +845,23 @@ class PurchaseDistributionController extends Controller
             }
         }
 
+        // أسماء الرعوي المرتبطة بتوزيعات هذه العملية — تُعرض مع تاريخ التوزيع الفعلي
+        // (ولا يُستخدم تاريخ فاتورة الشراء بدلاً منه).
+        $supplierNames = $rows
+            ->map(fn ($r) => $detailsSuppliers[$r['purchase_invoice_id']] ?? null)
+            ->filter()
+            ->unique()
+            ->values()
+            ->all();
+
         return response()->json([
             'success' => true,
             'header'  => [
                 'id'                => $dist->getKey(),
                 'code'              => $dist->code,
                 'distribution_date' => optional($dist->distribution_date)->format('Y-m-d'),
+                'suppliers'         => $supplierNames,
+                'supplier_label'    => $supplierNames ? implode('، ', $supplierNames) : '—',
                 'status'            => $dist->status,
                 'status_label'      => $dist->isDraft() ? 'مسودة' : 'مفوتر',
                 'notes'             => $cleanNotes,
@@ -953,7 +972,11 @@ class PurchaseDistributionController extends Controller
     public function list(Request $request)
     {
         $q = Distribution::query()
-            ->with(['details:id,distribution_id,customer_id,quantity,unit_cost,sale_price,sales_invoice_id,invoiced_at']);
+            ->with([
+                'details:id,distribution_id,customer_id,purchase_invoice_id,quantity,unit_cost,sale_price,sales_invoice_id,invoiced_at',
+                'details.purchaseInvoice:purchase_invoice_id,account_id',
+                'details.purchaseInvoice.supplierAccount:accountID,accName',
+            ]);
 
         if ($request->filled('status')) {
             $q->where('status', $request->input('status'));
@@ -989,10 +1012,19 @@ class PurchaseDistributionController extends Controller
                     }
                 }
 
+                $suppliers = $d->details
+                    ->map(fn ($r) => $r->purchaseInvoice?->supplierAccount?->accName)
+                    ->filter()
+                    ->unique()
+                    ->values()
+                    ->all();
+
                 return [
                     'id'                => $d->getKey(),
                     'code'              => $d->code,
                     'distribution_date' => optional($d->distribution_date)->format('Y-m-d'),
+                    'suppliers'         => $suppliers,
+                    'supplier_label'    => $suppliers ? implode('، ', $suppliers) : '—',
                     'status'            => $d->status,
                     'status_label'      => $d->isDraft() ? 'مسودة' : 'مفوتر',
                     'details_count'     => $d->details->count(),
@@ -1059,7 +1091,7 @@ class PurchaseDistributionController extends Controller
             ->get();
 
         $firstInvoice = $distributions->first()?->details->first()?->purchaseInvoice;
-        $coinCode     = $firstInvoice?->coin?->coinsCode ?? 'ر.ي';
+        $coinCode     = $firstInvoice?->coin?->coinsCode ?? $this->systemCoinCode();
         $exchangeRate = (float) ($firstInvoice?->exchange_rate ?: 1);
 
         return response()->json([
@@ -1290,6 +1322,36 @@ class PurchaseDistributionController extends Controller
             }
         }
 
+        // قائمة العملاء الفريدة الذين تم التوزيع لهم من هذه الفاتورة (عرض قراءة فقط)
+        $customersSummary = [];
+
+        foreach ($rows as $r) {
+            $cid = (int) $r['customer_id'];
+
+            if (! isset($customersSummary[$cid])) {
+                $customersSummary[$cid] = [
+                    'id'                  => $cid,
+                    'name'                => $r['customer_name'],
+                    'phone'               => $r['customer_phone'],
+                    'rows_count'          => 0,
+                    'qty_by_unit'         => [],
+                    'total_cost'          => 0.0,
+                    'total_sale'          => 0.0,
+                    'not_invoiced_count'  => 0,
+                ];
+            }
+
+            $unit = $r['unit_name'] ?: '—';
+            $customersSummary[$cid]['rows_count']++;
+            $customersSummary[$cid]['qty_by_unit'][$unit] = ($customersSummary[$cid]['qty_by_unit'][$unit] ?? 0) + $r['quantity'];
+            $customersSummary[$cid]['total_cost'] += $r['total_cost'];
+            $customersSummary[$cid]['total_sale'] += $r['total_sale'];
+
+            if (! $r['is_invoiced']) {
+                $customersSummary[$cid]['not_invoiced_count']++;
+            }
+        }
+
         return response()->json([
             'success' => true,
             'invoice' => [
@@ -1308,6 +1370,7 @@ class PurchaseDistributionController extends Controller
                 'total_sale'         => $totalSale,
                 'not_invoiced_count' => $notInvoicedCount,
             ],
+            'customers' => array_values($customersSummary),
             'data' => $rows,
         ]);
     }
@@ -1771,7 +1834,7 @@ class PurchaseDistributionController extends Controller
                 'movement_detail_id' => $d->movement_detail_id,
                 'invoice_number'     => $d->purchaseInvoice?->invoice_number,
                 'coin_id'            => $d->purchaseInvoice?->coin_id,
-                'coin_code'          => $d->purchaseInvoice?->coin?->coinsCode ?? 'ر.ي',
+                'coin_code'          => $d->purchaseInvoice?->coin?->coinsCode ?? $this->systemCoinCode(),
                 'item_name'          => $md?->item?->itemName2 ?? '—',
                 'type_name'          => $d->type?->name ?? $md?->type?->name ?? '—',
                 'unit_name'          => $d->unit?->UnitName ?? $md?->unit?->UnitName ?? '—',
@@ -1895,5 +1958,15 @@ class PurchaseDistributionController extends Controller
         ]);
 
         return response()->json(['success' => true, 'data' => $items]);
+    }
+
+    /**
+     * رمز عملة النظام (بديل ثابت عن النص الافتراضي عند غياب عملة الفاتورة).
+     */
+    private function systemCoinCode(): string
+    {
+        return (string) (\App\Models\Accounting\Coin::query()
+            ->where('coinsSystem', 1)
+            ->value('coinsCode') ?: '');
     }
 }

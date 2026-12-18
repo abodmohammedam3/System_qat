@@ -214,7 +214,7 @@ document.addEventListener('DOMContentLoaded', () => {
         if (!tbody) return;
 
         tbody.innerHTML = `
-            <tr><td colspan="9" class="text-center text-muted py-4">
+            <tr><td colspan="10" class="text-center text-muted py-4">
                 <div class="spinner-border spinner-border-sm text-primary"></div> جارٍ التحميل...
             </td></tr>`;
 
@@ -230,7 +230,7 @@ document.addEventListener('DOMContentLoaded', () => {
             loaded.distributions = true;
         } catch (e) {
             tbody.innerHTML = `
-                <tr><td colspan="9" class="text-center text-danger py-4">
+                <tr><td colspan="10" class="text-center text-danger py-4">
                     فشل التحميل: ${escapeHtml(e.message)}
                 </td></tr>`;
         }
@@ -243,7 +243,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
         if (!rows.length) {
             tbody.innerHTML = `
-                <tr><td colspan="9" class="text-center text-muted py-5">
+                <tr><td colspan="10" class="text-center text-muted py-5">
                     <i class="bi bi-inbox fs-3 d-block mb-1 opacity-50"></i>
                     لا توجد توزيعات مطابقة.
                 </td></tr>`;
@@ -261,6 +261,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 <td class="text-muted text-center">${i + 1}</td>
                 <td class="fw-semibold">${escapeHtml(r.code)}</td>
                 <td class="text-muted text-center">${escapeHtml(r.distribution_date)}</td>
+                <td class="small">${escapeHtml(r.supplier_label || (r.suppliers || []).join('، ') || '—')}</td>
                 <td>${statusBadge}</td>
                 <td class="text-center" dir="ltr">${r.details_count}</td>
                 <td class="text-center" dir="ltr">${r.customers_count}</td>
@@ -369,8 +370,11 @@ document.addEventListener('DOMContentLoaded', () => {
                 return;
             }
 
-            $('ddTitle').textContent    = `تفاصيل التوزيع ${res.header.code}`;
-            $('ddSubtitle').textContent = `${res.header.distribution_date} · ${res.header.status_label}`;
+            $('ddTitle').textContent = `تفاصيل التوزيع ${res.header.code}`;
+            const supplierPart = res.header.supplier_label && res.header.supplier_label !== '—'
+                ? ` · الرعوي: ${res.header.supplier_label}`
+                : '';
+            $('ddSubtitle').textContent = `${res.header.distribution_date}${supplierPart} · ${res.header.status_label}`;
 
             $('ddDetailsCount').textContent   = res.summary.details_count;
             $('ddCustomersCount').textContent = res.summary.customers_count;
@@ -797,7 +801,7 @@ document.addEventListener('DOMContentLoaded', () => {
             `;
         }
         if ($('selectedInvoiceMeta')) {
-            $('selectedInvoiceMeta').textContent = `التاريخ: ${inv.date} · الإجمالي: ${fmt(inv.total)} ر.ي`;
+            $('selectedInvoiceMeta').textContent = `تاريخ الفاتورة: ${inv.date} · الإجمالي: ${fmt(inv.total)}`;
             $('selectedInvoiceMeta').style.display = '';
         }
 
@@ -825,10 +829,44 @@ document.addEventListener('DOMContentLoaded', () => {
                 .map(([u, q]) => `${fmt(q, 3)} ${u}`).join(' + ');
             if ($('invQty')) $('invQty').textContent = qtyParts || '—';
 
+            renderInvoiceCustomers(res.customers || []);
             renderInvoiceTable();
         } catch (e) {
             toastError('فشل تحميل توزيعات الفاتورة: ' + e.message);
         }
+    }
+
+    function renderInvoiceCustomers(customers) {
+        const box = $('invoiceCustomersBox');
+        const tbody = $('invoiceCustomersTbody');
+        if (!box || !tbody) return;
+
+        if (!Array.isArray(customers) || customers.length === 0) {
+            box.classList.add('d-none');
+            tbody.innerHTML = '';
+            return;
+        }
+
+        box.classList.remove('d-none');
+        tbody.innerHTML = customers.map(c => {
+            const qtyParts = Object.entries(c.qty_by_unit || {})
+                .map(([u, q]) => `${fmt(q, 3)} ${escapeHtml(u)}`)
+                .join(' + ') || '—';
+            const badge = Number(c.not_invoiced_count || 0) > 0
+                ? '<span class="badge bg-warning-subtle text-warning">غير مكتمل الفوترة</span>'
+                : '<span class="badge bg-success-subtle text-success">مفوتر</span>';
+
+            return `
+                <tr>
+                    <td class="fw-semibold small">${escapeHtml(c.name || '—')}</td>
+                    <td class="small text-muted">${escapeHtml(c.phone || '—')}</td>
+                    <td class="text-center" dir="ltr">${c.rows_count || 0}</td>
+                    <td class="text-end small fw-semibold" dir="ltr">${qtyParts}</td>
+                    <td class="text-end text-danger small" dir="ltr">${fmt(c.total_cost || 0)}</td>
+                    <td class="text-end text-success small" dir="ltr">${fmt(c.total_sale || 0)}</td>
+                    <td class="text-center">${badge}</td>
+                </tr>`;
+        }).join('');
     }
 
     $('invoiceSearchInput')?.addEventListener('input', (e) => {

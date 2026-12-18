@@ -155,13 +155,13 @@ const LookupConfigs = {
    ========================================================================= */
 
 const lookupEndpointMap = {
-    supplier:     '/setting/suppliers/search',
-    customer:     '/setting/customers/search',
+    supplier:     '/setting/suppliers/search?active_only=1',
+    customer:     '/setting/customers/search?active_only=1',
     currency:     '/setting/accounting/coins/list?active_only=1',
     warehouse:    '/setting/inventory/warehouses/list',
-    item:         '/setting/inventory/items/search',
-    type:         '/setting/inventory/types/list',
-    unit:         '/setting/inventory/units/list',
+    item:         '/setting/inventory/items/search?active_only=1',
+    type:         '/setting/inventory/types/list?full=1&active_only=1',
+    unit:         '/setting/inventory/units/list?full=1&active_only=1',
     box:          '/setting/accounting/boxes/list?active_only=1',
     bank:         '/setting/accounting/banks/list?active_only=1',
 };

@@ -40,7 +40,8 @@
                 <tr class="small text-muted">
                     <th style="width:36px">#</th>
                     <th>رقم التوزيع</th>
-                    <th>التاريخ</th>
+                    <th>تاريخ التوزيع</th>
+                    <th>الرعوي</th>
                     <th>الحالة</th>
                     <th class="text-center">صفوف</th>
                     <th class="text-center">عملاء</th>
@@ -51,7 +52,7 @@
             </thead>
             <tbody id="distTbody">
                 <tr>
-                    <td colspan="9" class="text-center text-muted py-4">جارٍ التحميل...</td>
+                    <td colspan="10" class="text-center text-muted py-4">جارٍ التحميل...</td>
                 </tr>
             </tbody>
         </table>

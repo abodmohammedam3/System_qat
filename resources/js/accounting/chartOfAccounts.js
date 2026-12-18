@@ -504,6 +504,23 @@
                 nature.value = String(parentNature);
             }
 
+            // ── الطلب 9: منع طلب مستوى/رقم فرعي تحت حساب غير مسموح به قبل إرسال الطلب ──
+            const parentPostable = String(selectedOption.dataset.postable ?? '0');
+            const parentSystemKey = String(selectedOption.dataset.systemKey ?? '').trim().toLowerCase();
+            const blockedSystemKeys = ['cash', 'banks', 'customers', 'inventory', 'suppliers'];
+
+            if (parentPostable === '1') {
+                if (accCode) accCode.value = '';
+                showToast('لا يمكن إنشاء حساب فرعي تحت حساب تحليلي.', 'error');
+                return;
+            }
+
+            if (blockedSystemKeys.includes(parentSystemKey)) {
+                if (accCode) accCode.value = '';
+                showToast('لا يمكن إنشاء حساب فرعي تحت هذا الحساب النظامي — استخدم شاشته المخصصة.', 'error');
+                return;
+            }
+
             // توليد الرقم
             if (accCode) accCode.readOnly = true;
             await loadNextAccountCode(accParent.value);

@@ -262,7 +262,7 @@ body {
         <div class="ms-acc-header">
             {{ $acc['code'] }} - {{ $acc['name'] }}
             <span style="float:left;font-weight:400;font-size:9.5pt;">
-                {{ count($rows) }} حركة — ختامي: {{ number_format($acc['closing'], 2) }}
+                {{ count($rows) }} حركة — ختامي: {{ \App\Support\Money::format($acc['closing']) }}
             </span>
         </div>
 
@@ -288,7 +288,7 @@ body {
                             @endphp
                             <td class="{{ $align }}">
                                 @if ($val === null || $val === '') —
-                                @elseif ($type === 'money') {{ number_format((float) $val, 2) }}
+                                @elseif ($type === 'money') {{ \App\Support\Money::format($val) }}
                                 @elseif ($type === 'number') {{ number_format((float) $val, 3) }}
                                 @else {{ $val }}
                                 @endif
@@ -318,13 +318,13 @@ body {
         <table class="ms-totals">
             <tr>
                 <td class="label">إجمالي مدين</td>
-                <td class="value">{{ number_format($accTotals['debit'], 2) }}</td>
+                <td class="value">{{ \App\Support\Money::format($accTotals['debit']) }}</td>
                 <td class="label">إجمالي دائن</td>
-                <td class="value">{{ number_format($accTotals['credit'], 2) }}</td>
+                <td class="value">{{ \App\Support\Money::format($accTotals['credit']) }}</td>
             </tr>
             <tr>
                 <td class="label">الرصيد الختامي</td>
-                <td class="value">{{ number_format($acc['closing'], 2) }}</td>
+                <td class="value">{{ \App\Support\Money::format($acc['closing']) }}</td>
                 <td class="label">عدد الحركات</td>
                 <td class="value">{{ count($rows) }}</td>
             </tr>

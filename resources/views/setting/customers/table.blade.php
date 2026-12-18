@@ -53,7 +53,7 @@
 
                             {{-- # --}}
                             <td>
-                                {{ $loop->iteration }}
+                                {{ ($startIndex ?? 0) + $loop->iteration }}
                             </td>
 
                             {{-- اسم العميل --}}
@@ -167,8 +167,9 @@
         </div>
     </div>
 
-    {{-- تذييل الجدول (ترقيم الصفحات) --}}
-    <div class="card-footer d-flex justify-content-center align-items-center">
+    {{-- تذييل الجدول (ترقيم الصفحات من الخادم) --}}
+    <div class="card-footer d-flex flex-wrap justify-content-between align-items-center gap-2">
+        <div class="text-muted small" id="customersPaginationInfo"></div>
 
         <nav aria-label="Pagination">
             <ul

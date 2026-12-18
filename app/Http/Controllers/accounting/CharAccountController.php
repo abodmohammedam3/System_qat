@@ -1094,6 +1094,29 @@ public function tree(Request $request)
         // المستوى الأول والثاني وما تحته
         ->orderBy('accCode');
 
+    // ── الطلب 9: منع تحميل مستوى غير مسموح به (تحقق من قاعدة البيانات) ──
+    if ($request->filled('level')) {
+        $rawLevel = trim((string) $request->input('level'));
+
+        if (!ctype_digit($rawLevel) || (int) $rawLevel < 1) {
+            return response()->json([
+                'success' => false,
+                'message' => 'قيمة المستوى المطلوبة غير صالحة',
+            ], 422);
+        }
+
+        $level = (int) $rawLevel;
+
+        if (!CharAccount::where('accLevel', $level)->exists()) {
+            return response()->json([
+                'success' => false,
+                'message' => 'المستوى المطلوب غير مسموح به',
+            ], 422);
+        }
+
+        $query->where('accLevel', $level);
+    }
+
     // =================================================
     // البحث برقم الحساب
     // =================================================
@@ -1193,6 +1216,19 @@ public function analyticalAccounts(
         ], 422);
     }
 
+    // ── الطلب 9: التحقق من المستوى المطلوب من قاعدة البيانات ──
+    if ($request->filled('level')) {
+        $rawLevel = trim((string) $request->input('level'));
+        $expectedLevel = (int) $account->accLevel + 1;
+
+        if (!ctype_digit($rawLevel) || (int) $rawLevel !== $expectedLevel) {
+            return response()->json([
+                'success' => false,
+                'message' => 'المستوى المطلوب غير مسموح به لهذا الحساب',
+            ], 422);
+        }
+    }
+
     // =================================================
     // الحسابات التحليلية التابعة مباشرة
     // =================================================
@@ -1277,13 +1313,28 @@ public function analyticalAccounts(
             );
 
 
-        if (!$parent) {
-
+                if (!$parent) {
             return response()->json([
                 'success' => false,
                 'message' =>
                     'الحساب الأب غير موجود',
             ], 404);
+        }
+
+        // ── الطلب 9: رفض تحميل رقم/مستوى فرعي تحت حساب غير مسموح به ──
+        if ((int) $parent->isPostable === 1) {
+            return response()->json([
+                'success' => false,
+                'message' => 'لا يمكن إنشاء حساب فرعي تحت حساب تحليلي',
+            ], 422);
+        }
+
+        $blockedSystemKeys = ['cash', 'banks', 'customers', 'inventory', 'suppliers'];
+        if (in_array(strtolower(trim((string) $parent->system_key)), $blockedSystemKeys, true)) {
+            return response()->json([
+                'success' => false,
+                'message' => 'لا يمكن إنشاء حساب فرعي تحت هذا الحساب النظامي — استخدم شاشته المخصصة',
+            ], 422);
         }
 
 

@@ -68,6 +68,13 @@ class GeneralLedgerReport implements Report
                 'type'  => 'text',
                 'col'   => 'col-md-3',
             ],
+            [
+                'key'    => 'currency_id',
+                'label'  => 'العملة',
+                'type'   => 'select',
+                'source' => 'coins',
+                'col'    => 'col-md-3',
+            ],
         ];
     }
 
@@ -80,6 +87,7 @@ class GeneralLedgerReport implements Report
             ['key' => 'doc_number',   'label' => 'رقم المستند',  'type' => 'text'],
             ['key' => 'account',      'label' => 'الحساب',       'type' => 'text'],
             ['key' => 'description',  'label' => 'البيان',       'type' => 'text'],
+            ['key' => 'currency',     'label' => 'العملة',       'type' => 'text'],
             ['key' => 'debit',        'label' => 'مدين',         'type' => 'money', 'footer' => 'sum'],
             ['key' => 'credit',       'label' => 'دائن',         'type' => 'money', 'footer' => 'sum'],
         ];
@@ -89,9 +97,34 @@ class GeneralLedgerReport implements Report
     {
         $page = max(1, (int) ($filters['page'] ?? 1));
 
+        $currencyId = null;
+        $rawCurrency = $filters['currency_id'] ?? null;
+
+        if ($rawCurrency !== null && trim((string) $rawCurrency) !== '') {
+            $rawCurrency = trim((string) $rawCurrency);
+
+            if (! ctype_digit($rawCurrency) || (int) $rawCurrency <= 0) {
+                throw new \InvalidArgumentException('قيمة فلتر العملة غير صالحة');
+            }
+
+            if (! \App\Models\Accounting\Coin::query()->where('coinsID', (int) $rawCurrency)->exists()) {
+                throw new \InvalidArgumentException('العملة المحددة غير موجودة');
+            }
+
+            $currencyId = (int) $rawCurrency;
+        }
+
+        // عند اختيار عملة معيّنة تُعرض مبالغ الحركة بعملتها الأصلية؛
+        // وبدون فلتر عملة تُعرض المبالغ المحلية (عملة النظام) كما في السابق.
+        $showOriginalCurrency = $currencyId !== null;
+        $systemCode = \App\Models\Accounting\Coin::query()
+            ->where('coinsSystem', 1)
+            ->value('coinsCode') ?? '';
+
         $query = JournalEntryLine::query()
             ->join('journal_entries as je', 'je.entryID', '=', 'journal_entry_lines.entryID')
             ->join('characcount as ca', 'ca.accountID', '=', 'journal_entry_lines.accountID')
+            ->leftJoin('coins as line_coin', 'line_coin.coinsID', '=', 'journal_entry_lines.coinsID')
             ->select([
                 'journal_entry_lines.entryID',
                 'je.entryNo',
@@ -101,9 +134,16 @@ class GeneralLedgerReport implements Report
                 'je.description2',
                 'ca.accCode as account_code',
                 'ca.accName as account_name',
+                'line_coin.coinsCode as line_coin_code',
+                'journal_entry_lines.debit',
+                'journal_entry_lines.credit',
                 'journal_entry_lines.localDebit',
                 'journal_entry_lines.localCredit',
             ]);
+
+        if ($currencyId !== null) {
+            $query->where('journal_entry_lines.coinsID', $currencyId);
+        }
 
         if (!empty($filters['date_from'])) {
             $query->where('je.entryDate', '>=', $filters['date_from']);
@@ -130,10 +170,13 @@ class GeneralLedgerReport implements Report
 
         // ── الإجماليات على كل النتائج المطابقة (ليس الصفحة فقط) ──
         // نظّف الأعمدة قبل إضافة عمودي SUM (وإلا خلط MySQL بينهما ورفض الاستعلام)
+        $sumDebit = $showOriginalCurrency ? 'journal_entry_lines.debit' : 'journal_entry_lines.localDebit';
+        $sumCredit = $showOriginalCurrency ? 'journal_entry_lines.credit' : 'journal_entry_lines.localCredit';
+
         $totalsRow = (clone $query)->toBase()
             ->cloneWithout(['columns'])
-            ->selectRaw('COALESCE(SUM(journal_entry_lines.localDebit), 0) as debit')
-            ->selectRaw('COALESCE(SUM(journal_entry_lines.localCredit), 0) as credit')
+            ->selectRaw("COALESCE(SUM({$sumDebit}), 0) as debit")
+            ->selectRaw("COALESCE(SUM({$sumCredit}), 0) as credit")
             ->first();
 
         $total = (clone $query)->count();
@@ -166,8 +209,11 @@ class GeneralLedgerReport implements Report
                 'doc_number'  => $line->docNumber ?? '',
                 'account'     => trim(($line->account_code ?? '') . ' - ' . ($line->account_name ?? '')),
                 'description' => $line->description2 ?? '',
-                'debit'       => (float) $line->localDebit,
-                'credit'      => (float) $line->localCredit,
+                'currency'    => $showOriginalCurrency
+                    ? ($line->line_coin_code ?? '')
+                    : $systemCode,
+                'debit'       => $showOriginalCurrency ? (float) $line->debit : (float) $line->localDebit,
+                'credit'      => $showOriginalCurrency ? (float) $line->credit : (float) $line->localCredit,
             ];
         }
 

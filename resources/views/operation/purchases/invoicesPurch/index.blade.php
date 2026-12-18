@@ -43,6 +43,7 @@
     <!-- رأس + تفاصيل الفاتورة -->
     @include('operation.purchases.invoicesPurch.detals')
     @include('shared.lookup-modal')
+    @include('shared.quick-entity-modal')
 
 </div>
 

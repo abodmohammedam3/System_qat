@@ -294,11 +294,14 @@ class DistributionSummaryReport implements Report
     // ════════════
 
     /**
-     * سعر صرف الريال السعودي (coinsCode = 'RSA') — نفس DashboardService::sarExchangeRate().
+     * سعر صرف الريال السعودي (coinsCode = 'SAR' مع توافق خلفي 'RSA') — نفس DashboardService::sarExchangeRate().
      */
     private function sarExchangeRate(): float
     {
-        return (float) (Coin::query()->where('coinsCode', 'RSA')->value('coinsExchangeRate') ?: 0);
+        return (float) (Coin::query()
+            ->whereIn('coinsCode', ['SAR', 'RSA'])
+            ->orderByRaw("CASE WHEN coinsCode = 'SAR' THEN 0 ELSE 1 END")
+            ->value('coinsExchangeRate') ?: 0);
     }
 
     /**

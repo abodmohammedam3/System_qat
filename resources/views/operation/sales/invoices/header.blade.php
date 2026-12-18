@@ -81,20 +81,35 @@
             <div class="col-md-4">
                 <label for="customerName" class="form-label">العميل</label>
                 <input type="hidden" id="customerID" name="customerID">
-                <input
-                    type="text"
-                    class="form-control"
-                    id="customerName"
-                    name="customerName"
-                    placeholder="اكتب اسم العميل أو رقمه المحاسبي"
-                    autocomplete="off"
-                    disabled
-                    data-lookup="customer"
-                    data-lookup-target="customerID"
-                    data-lookup-id-field="accountID"
-                    data-lookup-display-field="CustomersName2"
-                    data-lookup-next="salesCurrencyName"
-                >
+                <div class="input-group">
+                    <input
+                        type="text"
+                        class="form-control"
+                        id="customerName"
+                        name="customerName"
+                        placeholder="اكتب اسم العميل أو رقمه المحاسبي"
+                        autocomplete="off"
+                        disabled
+                        data-lookup="customer"
+                        data-lookup-target="customerID"
+                        data-lookup-id-field="accountID"
+                        data-lookup-display-field="CustomersName2"
+                        data-lookup-next="salesCurrencyName"
+                    >
+                    <button
+                        type="button"
+                        class="btn btn-outline-success"
+                        id="quickAddCustomerBtn"
+                        title="إضافة عميل جديد"
+                        aria-label="إضافة عميل جديد"
+                        data-quick-add="customer"
+                        data-quick-target="customerID"
+                        data-quick-display="customerName"
+                        data-quick-next="salesCurrencyName"
+                    >
+                        <i class="bi bi-plus-lg"></i>
+                    </button>
+                </div>
             </div>
 
             <!-- العملة -->

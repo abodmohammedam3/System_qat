@@ -778,6 +778,23 @@ class InventoryService
     {
         return DB::transaction(function () use ($documentNumber) {
 
+            $reverseNumber = 'REV-' . $documentNumber;
+
+            // منع العكس المزدوج: إن وُجدت حركات عكس سابقة لنفس المستند نرفض مباشرة
+            $alreadyReversed = InventoryMovement::query()
+                ->where('document_number', $reverseNumber)
+                ->where('source_type', InventoryMovement::SOURCE_SORTING)
+                ->lockForUpdate()
+                ->exists();
+
+            if ($alreadyReversed) {
+                return [
+                    'ok'      => false,
+                    'code'    => 409,
+                    'message' => 'تم عكس عملية الفرز مسبقاً',
+                ];
+            }
+
             $movements = InventoryMovement::with('details')
                 ->where('document_number', $documentNumber)
                 ->where('source_type', InventoryMovement::SOURCE_SORTING)
@@ -858,31 +875,98 @@ class InventoryService
             $availableOutput = max(0.0, (float) ($remainingMap[(int) $inDetail->movement_detail_id] ?? 0.0));
             $consumedOutput  = max(0.0, round($outputQty - $availableOutput, 6));
 
-            if ($consumedOutput > 0.000001) {
+            // لا يمكن العكس إذا استُهلكت كل الوحدات الناتجة (بيع/صرف)
+            if ($availableOutput <= 0.000001) {
                 return [
                     'ok'      => false,
                     'code'    => 422,
-                    'message' => 'لا يمكن حذف/عكس عملية الفرز لوجود مبيعات أو صرف على الوحدات الناتجة',
+                    'message' => 'لا يمكن عكس عملية الفرز لوجود مبيعات أو صرف على جميع الوحدات الناتجة',
                 ];
             }
 
-            $movementIds = $movements->pluck('movement_id')->all();
+            // نعيد فقط الكمية غير المستهلكة إلى وحدة المصدر، ونحافظ على الحركات الأصلية
+            $sourceUnitCost = (float) $outDetail->unit_cost;
+            $outputUnitCost = (float) $inDetail->unit_cost;
+            $returnedSourceQty = round($usedSourceQty * ($availableOutput / $outputQty), 6);
+            $returnedValue     = round($returnedSourceQty * $sourceUnitCost, 6);
 
-            InventoryMovementDetail::whereIn('movement_id', $movementIds)->delete();
-            InventoryMovement::whereIn('movement_id', $movementIds)->delete();
+            $revOutMovement = InventoryMovement::create([
+                'display_id'      => (string) self::nextMovementNumber(),
+                'movement_type'   => InventoryMovement::TYPE_SORTING_OUT,
+                'direction'       => InventoryMovement::DIRECTION_OUT,
+                'movement_date'   => now()->format('Y-m-d'),
+                'document_number' => $reverseNumber,
+                'warehouse_id'    => $inMovement->warehouse_id,
+                'statement'       => "عكس فرز - {$documentNumber} - إخراج الوحدات الناتجة غير المستهلكة",
+                'source_type'     => InventoryMovement::SOURCE_SORTING,
+                'source_id'       => $inMovement->movement_id,
+                'total'           => $returnedValue,
+            ]);
 
-            $this->reverseMovement($outMovement);
-            $this->reverseMovement($inMovement);
+            InventoryMovementDetail::create([
+                'movement_id'          => $revOutMovement->movement_id,
+                'item_id'              => (int) $inDetail->item_id,
+                'type_id'              => $inDetail->type_id,
+                'unit_id'              => (int) $inDetail->unit_id,
+                'code'                 => $inDetail->code,
+                'warehouse_id'         => (int) $inDetail->warehouse_id,
+                'supplier_account_id'  => $outputSupplierId,
+                'lot_source_detail_id' => (int) $inDetail->movement_detail_id,
+                'quantity'             => $availableOutput,
+                'unit_cost'            => $outputUnitCost,
+                'min_price'            => null,
+                'max_price'            => null,
+                'sale_price'           => null,
+                'total'                => $returnedValue,
+            ]);
+
+            $revInMovement = InventoryMovement::create([
+                'display_id'      => (string) self::nextMovementNumber(),
+                'movement_type'   => InventoryMovement::TYPE_SORTING_IN,
+                'direction'       => InventoryMovement::DIRECTION_IN,
+                'movement_date'   => now()->format('Y-m-d'),
+                'document_number' => $reverseNumber,
+                'warehouse_id'    => $outMovement->warehouse_id,
+                'statement'       => "عكس فرز - {$documentNumber} - إعادة الكمية غير المستهلكة إلى وحدة المصدر",
+                'source_type'     => InventoryMovement::SOURCE_SORTING,
+                'source_id'       => $outMovement->movement_id,
+                'total'           => $returnedValue,
+            ]);
+
+            InventoryMovementDetail::create([
+                'movement_id'          => $revInMovement->movement_id,
+                'item_id'              => (int) $outDetail->item_id,
+                'type_id'              => $outDetail->type_id,
+                'unit_id'              => (int) $outDetail->unit_id,
+                'code'                 => $outDetail->code,
+                'warehouse_id'         => (int) $outDetail->warehouse_id,
+                'supplier_account_id'  => $outDetail->supplier_account_id !== null
+                    ? (int) $outDetail->supplier_account_id
+                    : null,
+                'lot_source_detail_id' => $outDetail->lot_source_detail_id !== null
+                    ? (int) $outDetail->lot_source_detail_id
+                    : null,
+                'quantity'             => $returnedSourceQty,
+                'unit_cost'            => $sourceUnitCost,
+                'min_price'            => null,
+                'max_price'            => null,
+                'sale_price'           => null,
+                'total'                => $returnedValue,
+            ]);
 
             return [
                 'ok'      => true,
                 'code'    => 200,
-                'message' => 'تم حذف عملية الفرز بنجاح وعادت الكمية إلى وحدة المصدر',
+                'message' => 'تم عكس عملية الفرز بنجاح وعادت الكمية غير المستهلكة إلى وحدة المصدر',
                 'data'    => [
-                    'deleted_document_number'  => $documentNumber,
-                    'deleted_movement_ids'     => $movementIds,
+                    'reversed_document_number' => $reverseNumber,
+                    'document_number'          => $reverseNumber,
+                    'out_movement_id'          => $revOutMovement->movement_id,
+                    'in_movement_id'           => $revInMovement->movement_id,
                     'original_output_quantity' => $outputQty,
-                    'returned_source_quantity' => $usedSourceQty,
+                    'reversed_output_quantity' => $availableOutput,
+                    'consumed_output_quantity' => $consumedOutput,
+                    'returned_source_quantity' => $returnedSourceQty,
                 ],
             ];
         });

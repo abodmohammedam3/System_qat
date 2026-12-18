@@ -41,6 +41,11 @@ class UnitController extends Controller
         if ($full) {
             $units = Cache::remember(UNITS_LIST_CACHE_KEY, 300, fn () => $this->service->allForView());
 
+            // نوافذ الاختيار تطلب active_only=1 لإخفاء الوحدات المعطلة من الإنشاء الجديد
+            if ($request->boolean('active_only')) {
+                $units = $units->filter(fn ($u) => (int) $u->is_active === 1)->values();
+            }
+
             return response()->json([
                 'success' => true,
                 'data'    => UnitResource::collection($units),

@@ -112,6 +112,124 @@ class DocumentNumbering
     }
 
     /**
+     * هل الرقم مستخدَم كمرجع في جداول الحركات المرتبطة بهذه المستندات؟
+     * يمنع إعادة استخدام رقم فاتورة محذوفة إذا بقيت لها قيود أو حركات مخزون.
+     */
+    protected static function invoiceNumberHasReferences(string $docKey, int $number): bool
+    {
+        $value = (string) $number;
+
+        if (in_array($docKey, ['purchase_invoices', 'sales_invoices'], true)) {
+            if (DB::table('journal_entries')->where('docNumber', $value)->exists()) {
+                return true;
+            }
+
+            if (DB::table('inventory_movements')->where('document_number', $value)->exists()) {
+                return true;
+            }
+        }
+
+        if ($docKey === 'purchase_invoices') {
+            // أي توزيع أو مرتجع يشير إلى فاتورة شراء محذوفة؟
+            if (DB::table('distribution_details')->whereNotNull('purchase_invoice_id')
+                ->where('purchase_invoice_id', $number)->exists()) {
+                return true;
+            }
+        }
+
+        if ($docKey === 'sales_invoices') {
+            if (DB::table('distribution_details')->where('sales_invoice_id', $number)->exists()) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * معاينة الرقم التالي دون استهلاكه (لشاشة الفاتورة).
+     * يعيد رقم آخر فاتورة محذوفة فقط إذا لم تكن موجودة ولا لها أي مرجع.
+     */
+    public static function nextForDisplay(string $docKey): int
+    {
+        $docKey = trim($docKey);
+        [$table, $column] = self::tableFor($docKey) ?? [null, null];
+
+        $row = DB::table('document_counters')->where('doc_key', $docKey)->first();
+        $tableMax = 0;
+
+        if ($table !== null && DB::getSchemaBuilder()->hasTable($table)) {
+            $tableMax = (int) DB::table($table)
+                ->selectRaw("MAX(CAST({$column} AS UNSIGNED)) as max_num")
+                ->value('max_num');
+        }
+
+        $last = $row !== null ? (int) $row->last_number : $tableMax;
+
+        if ($last > $tableMax
+            && ! self::numberExists($docKey, $last)
+            && ! self::invoiceNumberHasReferences($docKey, $last)) {
+            return $last;
+        }
+
+        return max($last, $tableMax) + 1;
+    }
+
+    /**
+     * إصدار رقم آمن مع إمكانية إعادة استخدام آخر رقم محذوف
+     * فقط إذا لم يوجد سجل فاتورة بنفس الرقم ولا أي مرجع/حركة له.
+     * ذرّي بالكامل عبر قفل صف العداد داخل معاملة.
+     */
+    public static function allocateReusable(string $docKey): int
+    {
+        $docKey = trim($docKey);
+
+        if ($docKey === '') {
+            throw new RuntimeException('مفتاح عداد المستندات فارغ');
+        }
+
+        return DB::transaction(function () use ($docKey) {
+            $row = DB::table('document_counters')
+                ->where('doc_key', $docKey)
+                ->lockForUpdate()
+                ->first();
+
+            $tableMax = self::seedFromTable($docKey);
+            $last = $row !== null ? (int) $row->last_number : $tableMax;
+            $next = max($last, $tableMax) + 1;
+
+            // إعادة استخدام آخر رقم محذوف نهائياً وبلا أي مرجع
+            if ($last > $tableMax
+                && ! self::numberExists($docKey, $last)
+                && ! self::invoiceNumberHasReferences($docKey, $last)) {
+                $next = $last;
+            } else {
+                while (self::numberExists($docKey, $next)
+                    || self::invoiceNumberHasReferences($docKey, $next)) {
+                    $next++;
+                }
+            }
+
+            if ($row === null) {
+                DB::table('document_counters')->insert([
+                    'doc_key'     => $docKey,
+                    'last_number' => $next,
+                    'updated_at'  => now(),
+                ]);
+            } else {
+                DB::table('document_counters')
+                    ->where('doc_key', $docKey)
+                    ->update([
+                        'last_number' => $next,
+                        'updated_at'  => now(),
+                    ]);
+            }
+
+            return $next;
+        });
+    }
+
+    /**
      * صدّر الرقم التالي للمفتاح المطلوب (ذرّي وغير قابل للتراجع).
      */
     public static function allocate(string $docKey): int

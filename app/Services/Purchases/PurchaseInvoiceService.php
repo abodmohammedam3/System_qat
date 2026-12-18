@@ -848,8 +848,8 @@ class PurchaseInvoiceService
     // =========================================================
     private function nextInvoiceNumber(): int
     {
-        // عدّاد ذرّي على مستوى قاعدة البيانات (الفحص F-17)
-        return \App\Services\DocumentNumbering::allocate('purchase_invoices');
+        // عدّاد ذرّي مع إعادة استخدام آخر رقم محذوف فقط عند عدم وجود أي مرجع
+        return \App\Services\DocumentNumbering::allocateReusable('purchase_invoices');
     }
 
     private function headerData(array $data): array

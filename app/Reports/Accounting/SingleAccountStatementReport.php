@@ -63,6 +63,21 @@ class SingleAccountStatementReport implements Report
                 'type'  => 'date',
                 'col'   => 'col-md-3',
             ],
+            [
+                'key'    => 'currency_id',
+                'label'  => 'العملة',
+                'type'   => 'select',
+                'source' => 'coins',
+                'col'    => 'col-md-3',
+            ],
+            [
+                'key'    => 'report_currency',
+                'label'  => 'العملة الموحدة',
+                'type'   => 'select',
+                'source' => 'coins',
+                'placeholder' => 'عملة كل مستند',
+                'col'    => 'col-md-3',
+            ],
         ];
     }
 

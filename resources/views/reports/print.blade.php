@@ -268,7 +268,7 @@
                         @if ($value === null || $value === '')
                             —
                         @elseif ($type === 'money')
-                            {{ number_format((float) $value, 2) }}
+                            {{ \App\Support\Money::format($value) }}
                         @elseif ($type === 'number')
                             {{ number_format((float) $value, 3) }}
                         @else
@@ -316,9 +316,9 @@
                     @endphp
                     <td class="{{ trim($alignClass . ' ' . $amountClass) }}">
                         @if ($footer === 'sum' && $totalValue !== null)
-                            {{ number_format((float) $totalValue, ($column['type'] ?? '') === 'number' ? 3 : 2) }}
+                            {{ ($column['type'] ?? '') === 'number' ? number_format((float) $totalValue, 3) : \App\Support\Money::format($totalValue) }}
                         @elseif ($footer === 'last')
-                            {{ $totalValue !== null ? number_format((float) $totalValue, 2) : '—' }}
+                            {{ $totalValue !== null ? \App\Support\Money::format($totalValue) : '—' }}
                         @else
                             &nbsp;
                         @endif
@@ -336,7 +336,7 @@
             @php $column = collect($columns)->firstWhere('key', $key); @endphp
             <tr>
                 <td class="label">{{ $column['label'] ?? $key }}</td>
-                <td class="value">{{ number_format((float) $value, 2) }}</td>
+                <td class="value">{{ \App\Support\Money::format($value) }}</td>
             </tr>
         @endforeach
     </table>

@@ -113,8 +113,7 @@ class PurchaseInvoiceApiController extends Controller
     {
         Permissions::authorize(config('permissions.purchase_invoices.create'));
 
-        $maxNumber = PurchaseInvoice::max('invoice_number');
-        $next      = ((int) $maxNumber) + 1;
+        $next = \App\Services\DocumentNumbering::nextForDisplay('purchase_invoices');
 
         return response()->json(['next_number' => (string) $next]);
     }

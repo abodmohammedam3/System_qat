@@ -2,19 +2,28 @@
 
 namespace App\Reports\Accounting;
 
-use App\Models\Accounting\CharAccount;
+use App\Models\Accounting\Coin;
 use App\Models\Accounting\JournalEntryLine;
 use App\Reports\Contracts\Report;
 use App\Services\ChartAccountScope;
 use Illuminate\Support\Carbon;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use InvalidArgumentException;
 
 /**
- * كشف حساب (عميل / رعوي / أي حساب من الدليل).
+ * حركات العمليات (كشف حساب متعدد الحسابات).
  *
- * حركة حساب واحد زمنياً مع رصيد أول المدة والرصيد التراكمي.
+ * حركة الحسابات زمنياً مع رصيد أول المدة والرصيد التراكمي.
  * الرصيد يُحسب حسب طبيعة الحساب (nature): مدينة أو دائنة.
+ *
+ * العملات:
+ *  - الافتراضي: كل حركة تُعرض بعملتها الأصلية المحفوظة على القيد.
+ *  - فلتر "العملة": يحصر الحركات بعملة محددة.
+ *  - فلتر "العملة الموحدة":
+ *      عملة النظام → استخدام localDebit/localCredit المحفوظين بسعر الصرف
+ *      التاريخي وقت الترحيل.
+ *      عملة أجنبية → تُرفض إذا وُجدت حركات بعملة أخرى لعدم توفر سعر صرف
+ *      تاريخي لها (لا تخمين ولا استخدام سعر حالي).
  */
 class AccountStatementReport implements Report
 {
@@ -75,7 +84,7 @@ class AccountStatementReport implements Report
                 'col'    => 'col-md-4',
             ],
             [
-                'key'    => 'account_to',
+                'key'   => 'account_to',
                 'label'  => 'إلى حساب',
                 'type'   => 'account',
                 'mode'   => 'child',
@@ -92,6 +101,21 @@ class AccountStatementReport implements Report
                 'key'   => 'date_to',
                 'label' => 'إلى تاريخ',
                 'type'  => 'date',
+                'col'   => 'col-md-3',
+            ],
+            [
+                'key'   => 'currency_id',
+                'label' => 'العملة',
+                'type'  => 'select',
+                'source' => 'coins',
+                'col'   => 'col-md-3',
+            ],
+            [
+                'key'   => 'report_currency',
+                'label' => 'العملة الموحدة',
+                'type'  => 'select',
+                'source' => 'coins',
+                'placeholder' => 'عملة كل مستند',
                 'col'   => 'col-md-3',
             ],
         ];
@@ -135,11 +159,41 @@ class AccountStatementReport implements Report
         return strnatcasecmp($a, $b);
     }
 
+    /**
+     * التحقق من قيمة فلتر عملة (اختياري) وإرجاع المعرّف أو null.
+     */
+    private function parseCurrencyId($raw, string $label): ?int
+    {
+        if ($raw === null || $raw === '') {
+            return null;
+        }
+
+        $value = trim((string) $raw);
+
+        if ($value === '') {
+            return null;
+        }
+
+        if (! ctype_digit($value) || (int) $value <= 0) {
+            throw new InvalidArgumentException("قيمة فلتر {$label} غير صالحة");
+        }
+
+        if (! Coin::query()->where('coinsID', (int) $value)->exists()) {
+            throw new InvalidArgumentException("العملة المحددة في {$label} غير موجودة");
+        }
+
+        return (int) $value;
+    }
+
     public function run(array $filters): array
     {
         $startedAt = microtime(true);
         $maxRows = (int) config('reports.statement_max_rows', 20000);
         $maxSeconds = (float) config('reports.statement_max_seconds', 5);
+
+        // ── 0) التحقق من فلاتر العملات على الخادم ──
+        $currencyFilterId = $this->parseCurrencyId($filters['currency_id'] ?? null, 'العملة');
+        $reportCurrencyId = $this->parseCurrencyId($filters['report_currency'] ?? null, 'العملة الموحدة');
 
         // ── 1) الأب إلزامي (رسالة واحدة فقط) ──
         $parentRaw = trim((string) ($filters['account_parent'] ?? ''));
@@ -252,6 +306,13 @@ class AccountStatementReport implements Report
         $accountIds = $scope->pluck('accountID')->all();
         $isSingle = count($accountIds) === 1;
 
+        $coins = Coin::query()->get()->keyBy('coinsID');
+        $systemCoin = $coins->first(fn ($c) => (int) $c->coinsSystem === 1);
+        $systemCode = $systemCoin->coinsCode ?? '';
+        $filterCoin = $currencyFilterId !== null ? $coins->get($currencyFilterId) : null;
+        $targetCoin = $reportCurrencyId !== null ? $coins->get($reportCurrencyId) : null;
+        $useSystemLocal = $targetCoin !== null && (int) $targetCoin->coinsSystem === 1;
+
         $query = JournalEntryLine::query()
             ->join('journal_entries as je', 'je.entryID', '=', 'journal_entry_lines.entryID')
             ->whereIn('journal_entry_lines.accountID', $accountIds)
@@ -263,11 +324,18 @@ class AccountStatementReport implements Report
                 'je.docType',
                 'je.docNumber',
                 'je.description2',
+                'journal_entry_lines.debit as line_debit',
+                'journal_entry_lines.credit as line_credit',
                 'journal_entry_lines.localDebit',
                 'journal_entry_lines.localCredit',
+                'journal_entry_lines.exchangRate as line_exchange_rate',
                 'journal_entry_lines.coinsID as line_coin_id',
             ])->leftJoin('coins as line_coin', 'line_coin.coinsID', '=', 'journal_entry_lines.coinsID')
               ->addSelect('line_coin.coinsCode as line_coin_code');
+
+        if ($currencyFilterId !== null) {
+            $query->where('journal_entry_lines.coinsID', $currencyFilterId);
+        }
 
         // ── رصيد أول المدة: مجموع الحركة قبل بداية الفترة ──
         $openingDebit = 0.0;
@@ -298,14 +366,24 @@ class AccountStatementReport implements Report
         $openings = [];
 
         if (!empty($filters['date_from'])) {
-            $openRows = JournalEntryLine::query()
+            $openQuery = JournalEntryLine::query()
                 ->join('journal_entries as je', 'je.entryID', '=', 'journal_entry_lines.entryID')
                 ->whereIn('journal_entry_lines.accountID', $accountIds)
-                ->where('je.entryDate', '<', $filters['date_from'])
+                ->where('je.entryDate', '<', $filters['date_from']);
+
+            if ($currencyFilterId !== null) {
+                $openQuery->where('journal_entry_lines.coinsID', $currencyFilterId);
+            }
+
+            $openRows = $openQuery
                 ->toBase()
                 ->select('journal_entry_lines.accountID')
                 ->selectRaw('COALESCE(SUM(journal_entry_lines.localDebit), 0) as d')
                 ->selectRaw('COALESCE(SUM(journal_entry_lines.localCredit), 0) as c')
+                ->selectRaw('COALESCE(SUM(journal_entry_lines.debit), 0) as od')
+                ->selectRaw('COALESCE(SUM(journal_entry_lines.credit), 0) as oc')
+                ->selectRaw('COUNT(DISTINCT journal_entry_lines.coinsID) as coin_count')
+                ->selectRaw('MIN(journal_entry_lines.coinsID) as single_coin_id')
                 ->groupBy('journal_entry_lines.accountID')
                 ->get();
 
@@ -313,6 +391,10 @@ class AccountStatementReport implements Report
                 $openings[(int) $o->accountID] = [
                     'd' => (float) $o->d,
                     'c' => (float) $o->c,
+                    'od' => (float) $o->od,
+                    'oc' => (float) $o->oc,
+                    'coin_count' => (int) $o->coin_count,
+                    'single_coin_id' => $o->single_coin_id !== null ? (int) $o->single_coin_id : null,
                 ];
             }
         }
@@ -324,6 +406,31 @@ class AccountStatementReport implements Report
             ->orderBy('journal_entry_lines.entryLineID')
             ->get()
             ->groupBy('accountID');
+
+        // ── منع التحويل الموحد إلى عملة أجنبية بلا سعر تاريخي ──
+        if ($targetCoin !== null && ! $useSystemLocal) {
+            $badLine = $lines->flatten(1)->contains(
+                fn ($l) => (int) $l->line_coin_id !== (int) $targetCoin->coinsID
+            );
+
+            $badOpening = collect($openings)->contains(function ($o) use ($targetCoin) {
+                if ((int) $o['coin_count'] > 1) {
+                    return true;
+                }
+
+                return (int) $o['coin_count'] === 1
+                    && (int) $o['single_coin_id'] !== (int) $targetCoin->coinsID;
+            });
+
+            if ($badLine || $badOpening) {
+                return [
+                    'rows' => [], 'totals' => [],
+                    'meta' => [
+                        'message' => 'لا يمكن التحويل الموحد إلى (' . ($targetCoin->coinsName ?? '') . '): سعر الصرف التاريخي لهذه العملة غير محفوظ مع الحركات. اختر عملة النظام أو اعرض كل مستند بعملته.',
+                    ],
+                ];
+            }
+        }
 
         // صمام الزمن
         $elapsed = microtime(true) - $startedAt;
@@ -348,6 +455,7 @@ class AccountStatementReport implements Report
         $rows = [];
         $totalDebit = 0.0;
         $totalCredit = 0.0;
+        $usedCurrencies = [];
         $dateFrom = $filters['date_from'] ?? null;
 
         foreach ($scope as $acc) {
@@ -357,7 +465,35 @@ class AccountStatementReport implements Report
 
             $openD = (float) ($openings[$accId]['d'] ?? 0);
             $openC = (float) ($openings[$accId]['c'] ?? 0);
-            $balance = $isDebitNature ? $openD - $openC : $openC - $openD;
+            $openOrigD = (float) ($openings[$accId]['od'] ?? 0);
+            $openOrigC = (float) ($openings[$accId]['oc'] ?? 0);
+            $openCoinsCount = (int) ($openings[$accId]['coin_count'] ?? 0);
+            $openSingleCoinId = $openings[$accId]['single_coin_id'] ?? null;
+
+            // عملة وعرض صف الافتتاح
+            $dispOpenD = $openD;
+            $dispOpenC = $openC;
+            $openCurrencyCode = $systemCode;
+
+            if ($targetCoin !== null) {
+                if ($useSystemLocal) {
+                    $dispOpenD = $openD;
+                    $dispOpenC = $openC;
+                    $openCurrencyCode = $targetCoin->coinsCode ?? '';
+                } else {
+                    $dispOpenD = $openOrigD;
+                    $dispOpenC = $openOrigC;
+                    $openCurrencyCode = $targetCoin->coinsCode ?? '';
+                }
+            } elseif ($filterCoin !== null) {
+                $dispOpenD = $openOrigD;
+                $dispOpenC = $openOrigC;
+                $openCurrencyCode = $filterCoin->coinsCode ?? '';
+            } elseif ($openCoinsCount === 1 && $openSingleCoinId !== null && $coins->has($openSingleCoinId)) {
+                $dispOpenD = $openOrigD;
+                $dispOpenC = $openOrigC;
+                $openCurrencyCode = $coins->get($openSingleCoinId)->coinsCode ?? '';
+            }
 
             if ($openD > 0 || $openC > 0) {
                 $rows[] = [
@@ -368,22 +504,53 @@ class AccountStatementReport implements Report
                     'doc_number' => '',
                     'entry_no' => '',
                     'description' => $isSingle ? '' : $accLabel,
-                    'currency' => '',
-                    'debit' => $openD,
-                    'credit' => $openC,
-                    'balance' => round($balance, 2),
+                    'currency' => $openCurrencyCode,
+                    'debit' => $dispOpenD,
+                    'credit' => $dispOpenC,
+                    'balance' => round($isDebitNature ? $dispOpenD - $dispOpenC : $dispOpenC - $dispOpenD, 2),
                     '_account_id' => $accId,
                 ];
-                $totalDebit += $openD;
-                $totalCredit += $openC;
+                $totalDebit += $dispOpenD;
+                $totalCredit += $dispOpenC;
+
+                if ($openCurrencyCode !== '') {
+                    $usedCurrencies[$openCurrencyCode] = true;
+                }
             }
 
-            $accDebit = $openD;
-            $accCredit = $openC;
+            $accDebit = $dispOpenD;
+            $accCredit = $dispOpenC;
+            $balance = $isDebitNature ? $dispOpenD - $dispOpenC : $dispOpenC - $dispOpenD;
 
             foreach (($lines->get($accId) ?? collect()) as $line) {
-                $debit = (float) $line->localDebit;
-                $credit = (float) $line->localCredit;
+                $origD = (float) $line->line_debit;
+                $origC = (float) $line->line_credit;
+
+                // توافق: صف قديم بلا مبالغ أصلية → استخدام المبلغ المحلي
+                if ($origD == 0.0 && $origC == 0.0
+                    && ((float) $line->localDebit != 0.0 || (float) $line->localCredit != 0.0)) {
+                    $origD = (float) $line->localDebit;
+                    $origC = (float) $line->localCredit;
+                }
+
+                $lineCoin = $line->line_coin_id !== null ? $coins->get((int) $line->line_coin_id) : null;
+                $lineCode = $line->line_coin_code ?? ($lineCoin->coinsCode ?? $systemCode);
+
+                if ($targetCoin !== null) {
+                    if ($useSystemLocal) {
+                        $debit = (float) $line->localDebit;
+                        $credit = (float) $line->localCredit;
+                    } else {
+                        $debit = $origD;
+                        $credit = $origC;
+                    }
+                    $currencyCode = $targetCoin->coinsCode ?? '';
+                } else {
+                    $debit = $origD;
+                    $credit = $origC;
+                    $currencyCode = $lineCode;
+                }
+
                 $accDebit += $debit;
                 $accCredit += $credit;
                 $totalDebit += $debit;
@@ -393,6 +560,10 @@ class AccountStatementReport implements Report
                     ? $balance + $debit - $credit
                     : $balance + $credit - $debit;
 
+                if ($currencyCode !== '') {
+                    $usedCurrencies[$currencyCode] = true;
+                }
+
                 $rows[] = [
                     'id' => (int) $line->entryID,
                     'account' => $accLabel,
@@ -401,7 +572,7 @@ class AccountStatementReport implements Report
                     'doc_number' => $line->docNumber ?? '',
                     'entry_no' => $line->entryNo ?? '',
                     'description' => $line->description2 ?? '',
-                    'currency' => $line->line_coin_code ?? '',
+                    'currency' => $currencyCode,
                     'debit' => $debit,
                     'credit' => $credit,
                     'balance' => round($balance, 2),
@@ -435,6 +606,8 @@ class AccountStatementReport implements Report
             'parent' => $parentLabel,
             'accounts_count' => count($accountIds),
             'swapped' => $swapped,
+            'currency_filter' => $filterCoin->coinsCode ?? null,
+            'report_currency' => $targetCoin->coinsCode ?? null,
         ];
 
         $rowsByAcc = collect($rows)->groupBy('_account_id');
@@ -454,14 +627,21 @@ class AccountStatementReport implements Report
             ];
         }
 
+        // لا نجمع مبالغ بعملات مختلفة في إجمالي واحد بلا تحويل
+        $mixedCurrencies = $targetCoin === null && count($usedCurrencies) > 1;
+
+        if ($mixedCurrencies) {
+            $meta['currency_note'] = 'الحركات بعملات مختلفة؛ الإجماليات غير مجمّعة. اختر عملة موحدة لعرض الإجماليات.';
+        }
+
         if (!$isSingle) {
             array_unshift($columns, ['key' => 'account', 'label' => 'الحساب', 'type' => 'text']);
             $meta['columns'] = $columns;
-            $totals = ['debit' => round($totalDebit, 2), 'credit' => round($totalCredit, 2)];
+            $totals = $mixedCurrencies ? [] : ['debit' => round($totalDebit, 2), 'credit' => round($totalCredit, 2)];
         } else {
             $only = $scope->first();
             $isDebit = ((int) $only['nature']) !== 1;
-            $totals = [
+            $totals = $mixedCurrencies ? [] : [
                 'debit' => round($totalDebit, 2),
                 'credit' => round($totalCredit, 2),
                 'balance' => round($isDebit ? $totalDebit - $totalCredit : $totalCredit - $totalDebit, 2),

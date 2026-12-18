@@ -852,4 +852,85 @@ class DistributionFlowTest extends TestCase
             'payment_method'   => SalesInvoice::PAYMENT_CREDIT,
         ])->assertStatus(422)->assertJsonPath('success', false);
     }
+
+    /**
+     * الطلبات 19/21/23: سجل التوزيع يعرض الرعوي، وملخص الفاتورة يعيد
+     * قائمة العملاء الفريدة والكميات مجمّعة حسب الوحدة.
+     */
+    public function test_distribution_history_exposes_supplier_customers_and_qty_by_unit(): void
+    {
+        $purchaseRes = $this->postJson(route('invoicesPurch.store'), [
+            'invoice_number' => 'PINV-SUMMARY-001',
+            'invoice_date'   => '2026-11-25',
+            'account_id'     => $this->supplierAccountId,
+            'warehouse_id'   => $this->warehouseId,
+            'coin_id'        => $this->currencyId,
+            'exchange_rate'  => 1,
+            'payment_method' => 1,
+            'details'        => [[
+                'item_id'  => $this->itemId,
+                'unit_id'  => $this->unitId,
+                'quantity' => 10,
+                'price'    => 100,
+                'discount' => 0,
+            ]],
+        ])->assertStatus(201);
+
+        $purchaseInvoiceId = (int) $purchaseRes->json('purchase_invoice_id');
+        $this->assertGreaterThan(0, $purchaseInvoiceId);
+
+        $purchaseDetail = InventoryMovementDetail::query()
+            ->where('item_id', $this->itemId)
+            ->orderByDesc('movement_detail_id')
+            ->firstOrFail();
+
+        // توزيع سطرين لنفس العميل ونفس الوحدة
+        $distRes = $this->postJson(route('purchases.distribution.save'), [
+            'distribution_date' => '2026-11-25',
+            'details'           => [
+                [
+                    'movement_detail_id' => $purchaseDetail->movement_detail_id,
+                    'customer_id'        => $this->customerId,
+                    'type_id'            => $this->typeId,
+                    'unit_id'            => $this->unitId,
+                    'quantity'           => 4,
+                    'sale_price'         => 150,
+                ],
+                [
+                    'movement_detail_id' => $purchaseDetail->movement_detail_id,
+                    'customer_id'        => $this->customerId,
+                    'type_id'            => $this->typeId,
+                    'unit_id'            => $this->unitId,
+                    'quantity'           => 2,
+                    'sale_price'         => 150,
+                ],
+            ],
+        ])->assertOk()->assertJsonPath('success', true);
+
+        $distributionId = (int) $distRes->json('id');
+
+        // 1) قائمة سجل التوزيع تعرض اسم الرعوي
+        $list = $this->getJson(route('purchases.distribution.list'))->assertOk()->json();
+        $row = collect($list['data'])->firstWhere('id', $distributionId);
+        $this->assertNotNull($row);
+        $this->assertSame(['مورد توزيع'], $row['suppliers']);
+        $this->assertSame('مورد توزيع', $row['supplier_label']);
+
+        // 2) عرض التوزيع يعيد الرعوي في الترويسة
+        $show = $this->getJson(route('purchases.distribution.show', ['id' => $distributionId]))->assertOk()->json();
+        $this->assertSame('مورد توزيع', $show['header']['supplier_label'] ?? null);
+
+        // 3) ملخص الفاتورة: عملاء فريدون + كميات مجمّعة حسب الوحدة
+        $summary = $this->getJson(route('purchases.distribution.invoice-summary', [
+            'invoice_id' => $purchaseInvoiceId,
+        ]))->assertOk()->json();
+
+        $this->assertSame('مورد توزيع', $summary['invoice']['supplier']);
+        $this->assertEqualsWithDelta(6, $summary['summary']['qty_by_unit']['حبة'] ?? null, 0.0001);
+        $this->assertCount(1, $summary['customers']);
+        $this->assertSame('عميل توزيع', $summary['customers'][0]['name']);
+        $this->assertEqualsWithDelta(6, $summary['customers'][0]['qty_by_unit']['حبة'] ?? null, 0.0001);
+        $this->assertSame(2, $summary['customers'][0]['rows_count']);
+        $this->assertSame(2, $summary['customers'][0]['not_invoiced_count']);
+    }
 }

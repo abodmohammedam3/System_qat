@@ -158,33 +158,48 @@ class SupplierController extends Controller
      */
     public function index(): View
     {
+        // الطلب 18: تحميل الصفحة الأولى فقط ثم يطلب الجدول بقية الصفحات من الخادم
         $suppliers = Supplier::with('account')
             ->orderBy('suplierID', 'DESC')
+            ->limit(10)
             ->get();
 
         return view('setting.suppliers.index', [
             'suppliers' => $suppliers,
+            'startIndex' => 0,
             'hasParent' => (bool) $this->getParentAccount(),
         ]);
     }
 
     /**
-     * قائمة الموردين AJAX.
+     * قائمة الموردين AJAX — بحث في قاعدة البيانات + ترقيم صفحات من الخادم.
      */
     public function list(Request $request): JsonResponse
     {
-        $suppliers = $this->buildFilteredQuery($request)
+        $perPage = max(1, min((int) $request->input('per_page', 10), 100));
+        $page    = max(1, (int) $request->input('page', 1));
+
+        $paginator = $this->buildFilteredQuery($request)
             ->orderBy('suplierID', 'DESC')
-            ->get();
+            ->paginate($perPage, ['*'], 'page', $page);
+
+        $suppliers  = $paginator->getCollection();
+        $startIndex = ($paginator->currentPage() - 1) * $paginator->perPage();
 
         $html = view(
             'setting.suppliers.table',
-            compact('suppliers')
+            compact('suppliers', 'startIndex')
         )->render();
 
         return response()->json([
             'success' => true,
             'html'    => $html,
+            'meta'    => [
+                'current_page' => $paginator->currentPage(),
+                'last_page'    => $paginator->lastPage(),
+                'per_page'     => $paginator->perPage(),
+                'total'        => $paginator->total(),
+            ],
         ]);
     }
 

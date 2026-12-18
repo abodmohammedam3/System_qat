@@ -167,33 +167,48 @@ class CustomerController extends Controller
      */
     public function index(): View
     {
+        // الطلب 18: تحميل الصفحة الأولى فقط ثم يطلب الجدول بقية الصفحات من الخادم
         $customers = Customer::with('account')
             ->orderBy('CustomersID', 'DESC')
+            ->limit(10)
             ->get();
 
         return view('setting.customers.index', [
             'customers' => $customers,
+            'startIndex' => 0,
             'hasParent' => (bool) $this->getParentAccount(),
         ]);
     }
 
     /**
-     * قائمة العملاء AJAX.
+     * قائمة العملاء AJAX — بحث في قاعدة البيانات + ترقيم صفحات من الخادم.
      */
     public function list(Request $request): JsonResponse
     {
-        $customers = $this->buildFilteredQuery($request)
+        $perPage = max(1, min((int) $request->input('per_page', 10), 100));
+        $page    = max(1, (int) $request->input('page', 1));
+
+        $paginator = $this->buildFilteredQuery($request)
             ->orderBy('CustomersID', 'DESC')
-            ->get();
+            ->paginate($perPage, ['*'], 'page', $page);
+
+        $customers  = $paginator->getCollection();
+        $startIndex = ($paginator->currentPage() - 1) * $paginator->perPage();
 
         $html = view(
             'setting.customers.table',
-            compact('customers')
+            compact('customers', 'startIndex')
         )->render();
 
         return response()->json([
             'success' => true,
             'html'    => $html,
+            'meta'    => [
+                'current_page' => $paginator->currentPage(),
+                'last_page'    => $paginator->lastPage(),
+                'per_page'     => $paginator->perPage(),
+                'total'        => $paginator->total(),
+            ],
         ]);
     }
 
@@ -459,6 +474,12 @@ class CustomerController extends Controller
         $query = Customer::with('account')
             ->orderBy('CustomersID', 'desc')
             ->limit(50);
+
+        // نوافذ الاختيار في المستندات الجديدة تطلب السجلات النشطة فقط.
+        // شاشات العرض التاريخي/التقارير لا ترسل active_only فتبقى كل السجلات متاحة.
+        if ($request->boolean('active_only')) {
+            $query->where('is_active', 1);
+        }
 
         if ($search !== '') {
 

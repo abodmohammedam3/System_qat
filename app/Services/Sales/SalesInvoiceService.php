@@ -1170,9 +1170,9 @@ public function update(int $id, array $data): SalesInvoice
 
     protected function nextInvoiceNumber(): int
     {
-        // عدّاد ذرّي على مستوى قاعدة البيانات (document_counters) — لا يعود
-        // للخلف بعد حذف آخر فاتورة، ولا يعتمد على مخزن الكاش (الفحص F-17).
-        return \App\Services\DocumentNumbering::allocate('sales_invoices');
+        // عدّاد ذرّي على مستوى قاعدة البيانات (document_counters) مع إمكانية
+        // إعادة استخدام آخر رقم محذوف فقط إذا لم يوجد له أي مرجع أو حركة.
+        return \App\Services\DocumentNumbering::allocateReusable('sales_invoices');
     }
 
     protected function headerData(array $data): array

@@ -135,7 +135,7 @@ class ItemController extends Controller
         $search = trim((string) $request->input('search', ''));
 
         $items = Item::query()
-            ->active()
+            ->when(! $request->boolean('include_inactive'), fn ($q) => $q->active())
             ->select(['itemID', 'itemName2'])
             ->when($search !== '', fn ($q) => $q->where('itemName2', 'like', "{$search}%"))
             ->orderBy('itemName2')

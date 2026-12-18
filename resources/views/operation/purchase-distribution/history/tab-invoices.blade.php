@@ -108,6 +108,31 @@
                 <tbody id="invoiceTbody"></tbody>
             </table>
         </div>
+
+        {{-- العملاء الذين تم التوزيع لهم من هذه الفاتورة (عرض فقط) --}}
+        <div id="invoiceCustomersBox" class="mt-3 d-none">
+            <div class="mb-2">
+                <h6 class="small mb-0 fw-semibold">
+                    <i class="bi bi-people text-success"></i> العملاء الذين تم التوزيع لهم
+                </h6>
+            </div>
+            <div class="table-responsive border rounded-3" style="max-height:260px; overflow-y:auto;">
+                <table class="table table-sm table-hover align-middle mb-0">
+                    <thead class="table-light sticky-top">
+                        <tr class="small text-muted">
+                            <th>العميل</th>
+                            <th>الجوال</th>
+                            <th class="text-center">صفوف</th>
+                            <th class="text-end">الكميات حسب الوحدة</th>
+                            <th class="text-end">إجمالي التكلفة</th>
+                            <th class="text-end">إجمالي البيع</th>
+                            <th class="text-center">الحالة</th>
+                        </tr>
+                    </thead>
+                    <tbody id="invoiceCustomersTbody"></tbody>
+                </table>
+            </div>
+        </div>
     </div>
 
     {{-- حالة فارغة --}}

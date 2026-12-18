@@ -89,8 +89,7 @@ class SalesInvoiceApiController extends Controller
     {
         Permissions::authorize(config('permissions.sales_invoices.create'));
 
-        $maxNumber = SalesInvoice::max('invoice_number');
-        $next      = ((int) $maxNumber) + 1;
+        $next = \App\Services\DocumentNumbering::nextForDisplay('sales_invoices');
 
         return response()->json(['next_number' => (string) $next]);
     }

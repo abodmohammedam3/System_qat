@@ -468,47 +468,28 @@ function initSuppliersPage() {
     // Pagination
     // =====================================================
 
-    function applyPagination() {
+    // الطلب 18: الترقيم يتم في الخادم — لا تحميل كامل الجدول للمتصفح
+    function renderServerPagination(meta) {
+        const totalRows = Number(meta.total || 0);
+        const totalPages = Math.max(1, Number(meta.last_page || 1));
+        const page = Math.max(1, Number(meta.current_page || 1));
+        const perPage = Math.max(1, Number(meta.per_page || rowsPerPage));
 
-        if (!suppliersTbody) return;
+        currentPage = page;
 
-        const rows = Array.from(
-            suppliersTbody.querySelectorAll('tr.supplier-row')
-        );
-
-        const totalRows  = rows.length;
-        const totalPages = Math.max(1, Math.ceil(totalRows / rowsPerPage));
-
-        if (currentPage > totalPages) {
-            currentPage = totalPages;
-        }
-
-        const start = (currentPage - 1) * rowsPerPage;
-        const end   = start + rowsPerPage;
-
-        rows.forEach(function (row, index) {
-
-            row.style.display = (index >= start && index < end) ? '' : 'none';
-
-            const firstCell = row.querySelector('td:first-child');
-            if (firstCell) firstCell.textContent = index + 1;
-        });
-
-        renderPagination(totalRows, totalPages, start, end);
-    }
-
-    function renderPagination(totalRows, totalPages, start, end) {
+        const start = totalRows === 0 ? 0 : (page - 1) * perPage;
+        const end = Math.min(start + perPage, totalRows);
 
         const paginationList = document.getElementById('suppliersPaginationList');
         const paginationInfo = document.getElementById('suppliersPaginationInfo');
+        const countBadge = document.getElementById('suppliersCountBadge');
+
+        if (countBadge) countBadge.textContent = totalRows;
 
         if (paginationInfo) {
-            if (totalRows === 0) {
-                paginationInfo.textContent = 'عرض 0-0 من 0 رعوي';
-            } else {
-                paginationInfo.textContent =
-                    `عرض ${start + 1}-${Math.min(end, totalRows)} من ${totalRows} رعوي`;
-            }
+            paginationInfo.textContent = totalRows === 0
+                ? 'عرض 0-0 من 0 رعوي'
+                : `عرض ${start + 1}-${end} من ${totalRows} رعوي`;
         }
 
         if (!paginationList) return;
@@ -518,27 +499,27 @@ function initSuppliersPage() {
         if (totalPages <= 1) return;
 
         const prevLi = document.createElement('li');
-        prevLi.className = `page-item ${currentPage === 1 ? 'disabled' : ''}`;
+        prevLi.className = `page-item ${page === 1 ? 'disabled' : ''}`;
         prevLi.innerHTML = `
-            <button type="button" class="page-link" data-page="${currentPage - 1}">
+            <button type="button" class="page-link" data-page="${page - 1}">
                 السابق
             </button>`;
         paginationList.appendChild(prevLi);
 
-        for (let page = 1; page <= totalPages; page++) {
+        for (let p = 1; p <= totalPages; p++) {
             const li = document.createElement('li');
-            li.className = `page-item ${page === currentPage ? 'active' : ''}`;
+            li.className = `page-item ${p === page ? 'active' : ''}`;
             li.innerHTML = `
-                <button type="button" class="page-link" data-page="${page}">
-                    ${page}
+                <button type="button" class="page-link" data-page="${p}">
+                    ${p}
                 </button>`;
             paginationList.appendChild(li);
         }
 
         const nextLi = document.createElement('li');
-        nextLi.className = `page-item ${currentPage === totalPages ? 'disabled' : ''}`;
+        nextLi.className = `page-item ${page === totalPages ? 'disabled' : ''}`;
         nextLi.innerHTML = `
-            <button type="button" class="page-link" data-page="${currentPage + 1}">
+            <button type="button" class="page-link" data-page="${page + 1}">
                 التالي
             </button>`;
         paginationList.appendChild(nextLi);
@@ -616,10 +597,11 @@ function initSuppliersPage() {
                 params.set('search_code', searchCode.value.trim());
             }
 
+            params.set('page', String(currentPage));
+            params.set('per_page', String(rowsPerPage));
+
             const query = params.toString();
-            const url = query
-                ? `/setting/suppliers/list?${query}`
-                : '/setting/suppliers/list';
+            const url = `/setting/suppliers/list?${query}`;
 
             const response = await fetch(url, {
                 headers: {
@@ -643,7 +625,7 @@ function initSuppliersPage() {
                 suppliersTbody = document.getElementById('suppliersTableBody');
             }
 
-            applyPagination();
+            renderServerPagination(data.meta || {});
 
         } catch (error) {
 
@@ -670,7 +652,7 @@ function initSuppliersPage() {
                 if (!page || page < 1) return;
 
                 currentPage = page;
-                applyPagination();
+                reloadSuppliersTable();
                 return;
             }
 
@@ -696,8 +678,8 @@ function initSuppliersPage() {
     // التهيئة الأولية
     // =====================================================
 
-    if (suppliersTbody) {
-        applyPagination();
+    if (suppliersTableContainer) {
+        reloadSuppliersTable();
     }
 }
 

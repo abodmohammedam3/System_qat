@@ -511,4 +511,69 @@ class SortingRedesignTest extends TestCase
         $this->assertFalse($result['ok']);
         $this->assertSame(404, $result['code']);
     }
+
+    // =========================================================
+    // 4) سيناريوهات إضافية (الطلب 25): فرز كامل، تكرار الفرز،
+    //    مستويات متعددة، والفرز من دفعة مفرزة
+    // =========================================================
+
+    public function test_full_sort_leaves_zero_in_source_and_produces_expected_output(): void
+    {
+        $lotId = $this->createPurchaseLot(4, 100);
+
+        // 4 كجم × 1000 / 400 = 10 حبات كاملة، بلا كسر متبقٍ
+        $result = $this->sortKiloToPieces($lotId, 4);
+
+        $this->assertEqualsWithDelta(10, $result['output_quantity'], 1e-9);
+        $this->assertEqualsWithDelta(4.0, $result['used_source_quantity'], 1e-9);
+        $this->assertEqualsWithDelta(0.0, $result['remaining_source_quantity'], 1e-9);
+        $this->assertEqualsWithDelta(0.0, $this->available($this->kiloUnitId), 1e-6);
+        $this->assertEqualsWithDelta(10, $this->available($this->pieceUnitId), 1e-9);
+    }
+
+    public function test_repeated_sorting_from_same_batch_accumulates_output_and_reduces_source(): void
+    {
+        $lotId = $this->createPurchaseLot(7, 100);
+
+        $first  = $this->sortKiloToPieces($lotId, 2);   // 5 حبات
+        $second = $this->sortKiloToPieces($lotId, 2);   // 5 حبات أخرى
+
+        $this->assertEqualsWithDelta(5, $first['output_quantity'], 1e-9);
+        $this->assertEqualsWithDelta(5, $second['output_quantity'], 1e-9);
+        $this->assertEqualsWithDelta(10, $this->available($this->pieceUnitId), 1e-9);
+        $this->assertEqualsWithDelta(3.0, $this->available($this->kiloUnitId), 1e-6);
+        $this->assertNotSame($first['document_number'], $second['document_number']);
+    }
+
+    public function test_sorting_from_an_output_batch_supports_multiple_levels(): void
+    {
+        $lotId = $this->createPurchaseLot(7, 100);
+        $sort  = $this->sortKiloToPieces($lotId, 7);
+
+        // دفعة الناتج (حبات) من عملية الفرز الأولى
+        $outputDetailId = (int) DB::table('inventory_movement_details')
+            ->where('movement_id', $sort['in_movement_id'])
+            ->value('movement_detail_id');
+
+        // فرز 5 حبات (كل حبة 400 جرام) إلى جرامات: 2000 جرام
+        $second = app(InventoryService::class)->sortInventory([
+            'item_id'              => $this->itemId,
+            'type_id'              => null,
+            'warehouse_id'         => $this->warehouseId,
+            'input_unit_id'        => $this->pieceUnitId,
+            'output_unit_id'       => $this->gramUnitId,
+            'input_quantity'       => 5,
+            'piece_weight'         => 400,
+            'piece_weight_unit_id' => $this->gramUnitId,
+            'supplier_account_id'  => $this->supplierAccountId,
+            'batch_id'             => $outputDetailId,
+            'movement_date'        => '2026-11-26',
+        ]);
+
+        $this->assertEqualsWithDelta(2000, $second['output_quantity'], 1e-6);
+        $this->assertEqualsWithDelta(12, $this->available($this->pieceUnitId), 1e-9);
+        $this->assertEqualsWithDelta(2000, $this->available($this->gramUnitId), 1e-6);
+        // الكيلو المتبقي من الفرز الأول يبقى كما هو (0.2 كجم)
+        $this->assertEqualsWithDelta(0.2, $this->available($this->kiloUnitId), 1e-6);
+    }
 }

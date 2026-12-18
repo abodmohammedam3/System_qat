@@ -75,19 +75,34 @@
             <div class="col-md-4">
                 <label for="supplierName" class="form-label">الرعوي</label>
                 <input type="hidden" id="suplierID">
-                <input
-                    type="text"
-                    class="form-control"
-                    id="supplierName"
-                    placeholder="اكتب اسم الرعوي أو رقمه المحاسبي"
-                    autocomplete="off"
-                    disabled
-                    data-lookup="supplier"
-                    data-lookup-target="suplierID"
-                    data-lookup-id-field="accountID"
-                    data-lookup-display-field="supName"
-                    data-lookup-next="currencyName"
-                >
+                <div class="input-group">
+                    <input
+                        type="text"
+                        class="form-control"
+                        id="supplierName"
+                        placeholder="اكتب اسم الرعوي أو رقمه المحاسبي"
+                        autocomplete="off"
+                        disabled
+                        data-lookup="supplier"
+                        data-lookup-target="suplierID"
+                        data-lookup-id-field="accountID"
+                        data-lookup-display-field="supName"
+                        data-lookup-next="currencyName"
+                    >
+                    <button
+                        type="button"
+                        class="btn btn-outline-success"
+                        id="quickAddSupplierBtn"
+                        title="إضافة رعوي جديد"
+                        aria-label="إضافة رعوي جديد"
+                        data-quick-add="supplier"
+                        data-quick-target="suplierID"
+                        data-quick-display="supplierName"
+                        data-quick-next="currencyName"
+                    >
+                        <i class="bi bi-plus-lg"></i>
+                    </button>
+                </div>
             </div>
 
             <!-- العملة -->
