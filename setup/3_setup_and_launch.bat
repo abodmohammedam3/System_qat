@@ -3,7 +3,7 @@ setlocal EnableExtensions EnableDelayedExpansion
 chcp 65001 >nul
 title System_qat - Smart Setup ^& Launcher
 
-set "TOOL_VERSION=2.0.0"
+set "TOOL_VERSION=3.1.0"
 set "APP_PORT=8000"
 set "SCRIPT_DIR=%~dp0"
 if "%SCRIPT_DIR:~-1%"=="\" set "SCRIPT_DIR=%SCRIPT_DIR:~0,-1%"
@@ -191,7 +191,7 @@ if not exist "public\build\manifest.json" (
 set "STEP_NAME=Generate APP_KEY"
 if "%HAS_APP_KEY%"=="0" (
     echo [INFO] Generating APP_KEY...
-    "%PHP_EXE%" artisan key:generate --force >nul 2>>"%LOG_FILE%"
+    "%PHP_EXE%" "%PROJECT_DIR%\artisan" key:generate --force >nul 2>>"%LOG_FILE%"
     set "RC=!errorlevel!"
     if !RC! neq 0 (
         popd
@@ -248,7 +248,7 @@ if "%DB_STATE%"=="EMPTY" (
     set /p "RUN_SEED=Run migrations WITH Seeders? (Y/N): "
     if /i "!RUN_SEED!"=="Y" (
         set "STEP_NAME=Fresh Migrate and Seed"
-        "%PHP_EXE%" artisan migrate --force >> "%LOG_FILE%" 2>&1
+        "%PHP_EXE%" "%PROJECT_DIR%\artisan" migrate --force >> "%LOG_FILE%" 2>&1
         set "RC=!errorlevel!"
         if !RC! neq 0 (
             popd
@@ -257,11 +257,11 @@ if "%DB_STATE%"=="EMPTY" (
         )
         echo.
         echo [INFO] Running Seeders ^(save the generated admin password below if displayed^):
-        "%PHP_EXE%" artisan db:seed --force
+        "%PHP_EXE%" "%PROJECT_DIR%\artisan" db:seed --force
         set "RC=!errorlevel!"
     ) else (
         set "STEP_NAME=Fresh Migrate Only"
-        "%PHP_EXE%" artisan migrate --force >> "%LOG_FILE%" 2>&1
+        "%PHP_EXE%" "%PROJECT_DIR%\artisan" migrate --force >> "%LOG_FILE%" 2>&1
         set "RC=!errorlevel!"
     )
     if !RC! neq 0 (
@@ -273,7 +273,7 @@ if "%DB_STATE%"=="EMPTY" (
 ) else (
     echo [INFO] Existing database detected ^(%TABLE_COUNT% tables^). Seeders DISABLED for safety.
     set "STEP_NAME=Existing DB Migration"
-    "%PHP_EXE%" artisan migrate --force >> "%LOG_FILE%" 2>&1
+    "%PHP_EXE%" "%PROJECT_DIR%\artisan" migrate --force >> "%LOG_FILE%" 2>&1
     set "RC=!errorlevel!"
     if !RC! neq 0 (
         popd
@@ -286,7 +286,7 @@ if "%DB_STATE%"=="EMPTY" (
 :: --- 10. Storage Link & Cache Optimization ---
 set "STEP_NAME=Storage Link & Caches"
 if not exist "public\storage" (
-    "%PHP_EXE%" artisan storage:link >> "%LOG_FILE%" 2>&1
+    "%PHP_EXE%" "%PROJECT_DIR%\artisan" storage:link >> "%LOG_FILE%" 2>&1
     set "RC=!errorlevel!"
     if !RC! neq 0 (
         popd
@@ -295,7 +295,7 @@ if not exist "public\storage" (
     )
 )
 for %%C in ("optimize:clear" "config:cache" "route:cache" "view:cache") do (
-    "%PHP_EXE%" artisan %%~C >> "%LOG_FILE%" 2>&1
+    "%PHP_EXE%" "%PROJECT_DIR%\artisan" %%~C >> "%LOG_FILE%" 2>&1
     set "RC=!errorlevel!"
     if !RC! neq 0 (
         popd

@@ -178,11 +178,17 @@ if ($frontendChanged) {
         }
     }
     $buildDir = Join-Path $ProjectDir "public\build"
-    foreach ($bf in (Get-ChildItem -LiteralPath $buildDir -Recurse -File -Force -ErrorAction SilentlyContinue)) {
-        $rel = "public/build/" + $bf.FullName.Substring($buildDir.TrimEnd("\").Length).TrimStart("\").Replace("\", "/")
+    $buildRefs = Get-ViteReferencedFiles -BuildDir $buildDir
+    foreach ($brel in @($buildRefs.Keys | Sort-Object)) {
+        $rel = "public/build/" + $brel
         if ($stageFiles.ContainsKey($rel)) { continue }
-        $stageFiles[$rel] = $bf.FullName
-        $fileEntries.Add([PSCustomObject]@{ path = $rel; sha256 = (Get-Sha256Hex -Path $bf.FullName); size = [int64]$bf.Length; action = "modified" })
+        $bf = Join-Path $buildDir ($brel -replace "/", "\")
+        if (-not (Test-Path -LiteralPath $bf -PathType Leaf)) {
+            Write-Output "[FAILED] Vite manifest references a missing asset: $brel"
+            exit 2
+        }
+        $stageFiles[$rel] = $bf
+        $fileEntries.Add([PSCustomObject]@{ path = $rel; sha256 = (Get-Sha256Hex -Path $bf); size = [int64](Get-Item -LiteralPath $bf).Length; action = "modified" })
     }
 }
 

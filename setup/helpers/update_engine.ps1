@@ -49,6 +49,7 @@ $script:PhpExe = ""
 $script:LogPath = ""
 $script:BackupDir = ""
 $script:MaintenanceOn = $false
+$script:RollbackFailed = $false
 $script:DeployedChanges = $false
 $script:MigrationStarted = $false
 $script:Manifest = $null
@@ -71,6 +72,7 @@ function Expand-ZipValidated {
         $zip = [System.IO.Compression.ZipFile]::OpenRead($ZipPath)
         if ($zip.Entries.Count -gt $maxEntries) { throw "Package ZIP has too many entries ($($zip.Entries.Count))." }
         $total = [int64]0
+        $toExtract = New-Object System.Collections.Generic.List[object]
         foreach ($entry in $zip.Entries) {
             $name = $entry.FullName.Replace("\", "/")
             if ($name.EndsWith("/")) { continue }
@@ -84,9 +86,17 @@ function Expand-ZipValidated {
             if (-not $outPath.StartsWith($destFull.TrimEnd("\") + "\", [System.StringComparison]::OrdinalIgnoreCase)) {
                 throw "ZIP entry escapes extraction folder: $name"
             }
-            $parent = Split-Path -Parent $outPath
+            $toExtract.Add([PSCustomObject]@{ Entry = $entry; OutPath = $outPath })
+        }
+        $freeBytes = Get-FreeSpaceBytes -Path $destFull
+        $needed = $total * 2 + 200MB
+        if ($freeBytes -gt 0 -and $freeBytes -lt $needed) {
+            throw ("Not enough free disk space to extract the package. Need at least " + [math]::Round($needed / 1MB, 1) + " MB, free: " + [math]::Round($freeBytes / 1MB, 1) + " MB.")
+        }
+        foreach ($item in $toExtract) {
+            $parent = Split-Path -Parent $item.OutPath
             if ($parent -and -not (Test-Path -LiteralPath $parent)) { New-Item -ItemType Directory -Force -Path $parent | Out-Null }
-            [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $outPath, $true)
+            [System.IO.Compression.ZipFileExtensions]::ExtractToFile($item.Entry, $item.OutPath, $true)
         }
     } finally {
         if ($zip) { $zip.Dispose() }
@@ -439,42 +449,6 @@ function Test-PackageBeforeApply {
     return $errors
 }
 
-function Get-NewBuildReferencedFiles {
-    param([string]$ManifestPath)
-    $set = @{}
-    if (-not (Test-Path -LiteralPath $ManifestPath)) { return $set }
-    try {
-        $obj = Read-JsonFile -Path $ManifestPath
-        if (-not $obj) { return $set }
-        $queue = New-Object System.Collections.Generic.Queue[object]
-        $queue.Enqueue($obj)
-        $visited = @{}
-        while ($queue.Count -gt 0) {
-            $cur = $queue.Dequeue()
-            if ($null -eq $cur) { continue }
-            if ($cur -is [string]) { $set[$cur.Replace("\", "/")] = $true; continue }
-            foreach ($prop in $cur.PSObject.Properties) {
-                $name = $prop.Name
-                $val = $prop.Value
-                if ($name -eq "file" -and $val -is [string]) {
-                    if (-not $visited.ContainsKey($val)) { $visited[$val] = $true; $set[$val.Replace("\", "/")] = $true }
-                } elseif ($name -in @("css", "assets")) {
-                    if ($val -is [string]) { $set[$val.Replace("\", "/")] = $true }
-                    elseif ($val) { foreach ($v in @($val)) { if ($v -is [string]) { $set[$v.Replace("\", "/")] = $true } } }
-                } elseif ($name -eq "imports") {
-                    foreach ($imp in @($val)) {
-                        if ($imp -and ($imp.PSObject.Properties.Name -contains "file")) {
-                            $f = [string]$imp.file
-                            if ($f -and -not $visited.ContainsKey($f)) { $visited[$f] = $true; $queue.Enqueue($f) }
-                        }
-                    }
-                }
-            }
-        }
-    } catch { }
-    return $set
-}
-
 function Invoke-HealthChecks {
     param([string]$ManifestShaSource)
     $errors = New-Object System.Collections.Generic.List[string]
@@ -493,11 +467,12 @@ function Invoke-HealthChecks {
         if (-not (Test-Path -LiteralPath $dest -PathType Leaf)) { $errors.Add("Deployed file missing: $rel"); continue }
         if ((Get-Sha256Hex -Path $dest) -ne ([string]$f.sha256).ToUpperInvariant()) { $errors.Add("Deployed file hash mismatch: $rel") }
     }
-    $buildManifest = Join-Path $script:ProjectDir "public\build\manifest.json"
-    if (Test-Path -LiteralPath $buildManifest) {
-        $refs = Get-NewBuildReferencedFiles -ManifestPath $buildManifest
+    $buildDir = Join-Path $script:ProjectDir "public\build"
+    if (Test-Path -LiteralPath (Join-Path $buildDir "manifest.json")) {
+        $refs = Get-ViteReferencedFiles -BuildDir $buildDir
         foreach ($r in $refs.Keys) {
-            $asset = Join-Path $script:ProjectDir ("public\build\" + ($r -replace "/", "\"))
+            if ($r -eq "manifest.json") { continue }
+            $asset = Join-Path $buildDir ($r -replace "/", "\")
             if (-not (Test-Path -LiteralPath $asset -PathType Leaf)) { $errors.Add("Vite manifest references missing asset: $r") }
         }
     }
@@ -535,6 +510,9 @@ try {
 
     if ($LogFile) {
         $script:LogPath = $LogFile
+    } elseif ($DryRun) {
+        # Dry run must not create files inside the project folder.
+        $script:LogPath = Join-Path $env:TEMP ("sq_update_dryrun_" + $script:OpId + ".log")
     } else {
         $script:LogPath = Join-Path $script:ProjectDir ("storage\logs\updates\" + $script:OpId + ".log")
     }
@@ -601,7 +579,6 @@ try {
         foreach ($f in $manifestFiles) { Write-Log ("  [{0}] {1}" -f [string]$f.action, [string]$f.path) }
         foreach ($d in $manifestDeleted) { $r = if ($d -is [string]) { $d } else { [string]$d.path }; Write-Log ("  [DELETE] {0}" -f $r) }
         Write-Log "DRY RUN completed. Nothing was changed."
-        Add-UpdateHistory -Status "dry-run" -Message "Validation only" -FilesCount $manifestFiles.Count -DeletedCount $manifestDeleted.Count
         exit 0
     }
 
@@ -653,10 +630,9 @@ try {
     }
 
     if ($buildUpdated) {
-        $newBuildManifest = Join-Path $script:ProjectDir "public\build\manifest.json"
-        $refs = Get-NewBuildReferencedFiles -ManifestPath $newBuildManifest
         $buildDir = Join-Path $script:ProjectDir "public\build"
         if (Test-Path -LiteralPath $buildDir) {
+            $refs = Get-ViteReferencedFiles -BuildDir $buildDir
             $baseLen = $buildDir.TrimEnd("\").Length
             foreach ($bf in (Get-ChildItem -LiteralPath $buildDir -Recurse -File -Force -ErrorAction SilentlyContinue)) {
                 $relToBuild = $bf.FullName.Substring($baseLen).TrimStart("\").Replace("\", "/")
@@ -773,6 +749,7 @@ catch {
             $rb = Restore-FilesFromBackup -ProjectDir $script:ProjectDir -BackupDir $script:BackupDir
             Write-Log ("Rollback: restored {0} file(s), removed {1} new file(s)." -f @($rb.Restored).Count, @($rb.Removed).Count) "WARN"
         } catch {
+            $script:RollbackFailed = $true
             Write-Log ("Rollback FAILED: " + $_.Exception.Message) "CRITICAL"
         }
     }
@@ -781,11 +758,15 @@ catch {
         Write-Log "Review the database backup, then restore manually if needed:" "CRITICAL"
         Write-Log "  powershell -NoProfile -ExecutionPolicy Bypass -File `"setup\helpers\backup_manager.ps1`" -Action restore -BackupDir `"$($script:BackupDir)`" -RestoreFiles -RestoreDatabase -ConfirmDatabaseRestore" "CRITICAL"
     } else {
-        if ($script:MaintenanceOn) {
-            try { Invoke-PhpArtisan -PhpExe $script:PhpExe -ProjectDir $script:ProjectDir -ArtisanArgs @("up") -TimeoutSec 60 | Out-Null } catch { }
-            $script:MaintenanceOn = $false
+        if ($script:RollbackFailed) {
+            Write-Log "Rollback failed. The application is left in maintenance mode; do not run artisan up until the files are checked." "CRITICAL"
+        } else {
+            if ($script:MaintenanceOn) {
+                try { Invoke-PhpArtisan -PhpExe $script:PhpExe -ProjectDir $script:ProjectDir -ArtisanArgs @("up") -TimeoutSec 60 | Out-Null } catch { }
+                $script:MaintenanceOn = $false
+            }
+            if ($script:BackupDir) { Write-Log "Previous version is active. Backup kept at: $($script:BackupDir)" "WARN" }
         }
-        if ($script:BackupDir) { Write-Log "Previous version is active. Backup kept at: $($script:BackupDir)" "WARN" }
     }
     if ($script:ProjectDir) { Add-UpdateHistory -Status "failed" -Message $errMsg }
     if ($script:BackupDir -and $script:LogPath) {

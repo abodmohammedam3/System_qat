@@ -3,7 +3,7 @@ setlocal EnableExtensions EnableDelayedExpansion
 chcp 65001 >nul
 title System_qat - One-Click Installer
 
-set "TOOL_VERSION=3.0.0"
+set "TOOL_VERSION=3.1.0"
 set "APP_PORT=8000"
 set "SCRIPT_DIR=%~dp0"
 if "%SCRIPT_DIR:~-1%"=="\" set "SCRIPT_DIR=%SCRIPT_DIR:~0,-1%"
@@ -144,14 +144,14 @@ if /i "%SRC_PROJECT%"=="%INSTALL_DIR%" (
     )
     echo [INFO] Copying project to %INSTALL_DIR% ...
     if not exist "%INSTALL_DIR%\" mkdir "%INSTALL_DIR%" >nul 2>&1
-    robocopy "%SRC_PROJECT%" "%INSTALL_DIR%" /E /COPY:DAT /R:2 /W:2 /NP /NFL /NDL /XF *.log *.sql *.sqlite *.zip *.exe .env .env.testing .env.backup* .env.production .env.local update_token.txt .patch_base.txt .phpunit.result.cache /XD .git node_modules tests scripts .freebuff .cloud-attachments .phpunit.cache setup\dist_updates setup\patch setup\keys storage\backups storage\logs storage\diagnostics storage\app\runtime storage\app\worker storage\app\private storage\app\public bootstrap\cache storage\framework\cache storage\framework\sessions storage\framework\views public\storage >> "%LOG_FILE%" 2>&1
+    robocopy "%SRC_PROJECT%" "%INSTALL_DIR%" /E /COPY:DAT /R:2 /W:2 /NP /NFL /NDL /XF *.log *.sql *.sqlite *.zip *.exe .env .env.testing .env.backup* .env.production .env.local update_token.txt .patch_base.txt .phpunit.result.cache fixed.md AI_ACCEPTANCE_TEST_PLAN.md CLIENT_DELIVERY_AND_UPDATE_GUIDE.md WORKFLOW_GUIDE.md /XD .git node_modules tests scripts .freebuff .cloud-attachments .phpunit.cache setup\dist_updates setup\patch setup\keys setup\tests setup\readable storage\backups storage\logs storage\diagnostics storage\app\runtime storage\app\worker storage\app\private storage\app\public bootstrap\cache storage\framework\cache storage\framework\sessions storage\framework\views public\storage >> "%LOG_FILE%" 2>&1
     set "RC=!errorlevel!"
     if !RC! GEQ 8 (
         call :FailStep "%STEP_NAME%" "Copy to %INSTALL_DIR% failed (robocopy code !RC!)." !RC!
         exit /b 1
     )
     set "PROJECT_DIR=%INSTALL_DIR%"
-    call :Log "[OK] Project copied to %PROJECT_DIR%"
+    call :Log "[OK] Project copied to !PROJECT_DIR!"
 )
 if not exist "%PROJECT_DIR%\artisan" (
     call :FailStep "%STEP_NAME%" "artisan missing in %PROJECT_DIR%" 1
@@ -174,6 +174,10 @@ call :Log "[OK] MySQL is listening on port 3306"
 :: --- 8. .env and database credentials ---
 set "STEP_NAME=Configure .env"
 pushd "%PROJECT_DIR%"
+if errorlevel 1 (
+    call :FailStep "Configure .env" "Cannot enter project folder %PROJECT_DIR%." 1
+    exit /b 1
+)
 if not exist ".env" (
     if not exist ".env.example" (
         popd
@@ -267,7 +271,7 @@ if exist "public\build\manifest.json" (
 :: --- 11. APP_KEY ---
 set "STEP_NAME=Generate APP_KEY"
 if "%HAS_APP_KEY%"=="0" (
-    "%PHP_EXE%" artisan key:generate --force >nul 2>>"%LOG_FILE%"
+    "%PHP_EXE%" "%PROJECT_DIR%\artisan" key:generate --force >nul 2>>"%LOG_FILE%"
     set "RC=!errorlevel!"
     if !RC! neq 0 (
         popd
@@ -305,7 +309,7 @@ if "%DB_STATE%"=="NOT_EXISTS" (
 
 set "STEP_NAME=Run Migrations"
 echo [INFO] Running migrations...
-"%PHP_EXE%" artisan migrate --force >> "%LOG_FILE%" 2>&1
+"%PHP_EXE%" "%PROJECT_DIR%\artisan" migrate --force >> "%LOG_FILE%" 2>&1
 set "RC=!errorlevel!"
 if !RC! neq 0 (
     popd
@@ -318,7 +322,7 @@ if "%DB_STATE%"=="EMPTY" (
     set "STEP_NAME=Seed Initial Data"
     echo [INFO] First installation: seeding chart of accounts, roles, and screens...
     echo [INFO] Admin account will be created via browser first-time setup (/setup).
-    "%PHP_EXE%" artisan db:seed --force >> "%LOG_FILE%" 2>&1
+    "%PHP_EXE%" "%PROJECT_DIR%\artisan" db:seed --force >> "%LOG_FILE%" 2>&1
     set "RC=!errorlevel!"
     if !RC! neq 0 (
         popd
@@ -334,10 +338,10 @@ if "%DB_STATE%"=="EMPTY" (
 :: --- 13. Storage link and caches ---
 set "STEP_NAME=Storage Link and Caches"
 if not exist "public\storage" (
-    "%PHP_EXE%" artisan storage:link >> "%LOG_FILE%" 2>&1
+    "%PHP_EXE%" "%PROJECT_DIR%\artisan" storage:link >> "%LOG_FILE%" 2>&1
 )
 for %%C in ("optimize:clear" "config:cache" "route:cache" "view:cache") do (
-    "%PHP_EXE%" artisan %%~C >> "%LOG_FILE%" 2>&1
+    "%PHP_EXE%" "%PROJECT_DIR%\artisan" %%~C >> "%LOG_FILE%" 2>&1
     set "RC=!errorlevel!"
     if !RC! neq 0 (
         popd
@@ -370,7 +374,7 @@ if !RC! neq 0 (
 set "APP_VERSION=3.1.0"
 if exist "%SRC_PROJECT%\VERSION" set /p APP_VERSION=<"%SRC_PROJECT%\VERSION"
 if "%APP_VERSION%"=="" set "APP_VERSION=3.1.0"
-powershell -NoProfile -ExecutionPolicy Bypass -File "%HELPERS_DIR%\install_helper.ps1" -Action write-version -ProjectDir "%PROJECT_DIR%" -Version "%APP_VERSION%" -SourceRef "one-click-installer" >> "%LOG_FILE%" 2>&1
+powershell -NoProfile -ExecutionPolicy Bypass -File "%HELPERS_DIR%\install_helper.ps1" -Action write-version -ProjectDir "%PROJECT_DIR%" -Version "%APP_VERSION%" -Build "1" -SourceRef "one-click-installer" >> "%LOG_FILE%" 2>&1
 
 :: --- 16. Desktop shortcut ---
 set "STEP_NAME=Create Desktop Shortcut"

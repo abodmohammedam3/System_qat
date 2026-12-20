@@ -485,11 +485,23 @@ function Get-ProjectProcesses {
 }
 
 function Test-WritableDirectory {
+    # Checks writability without creating the target folder (no side effects).
     param([string]$Path)
-    if (-not (Test-Path -LiteralPath $Path -PathType Container)) {
-        try { New-Item -ItemType Directory -Force -Path $Path | Out-Null } catch { return $false }
+    if (-not $Path) { return $false }
+    $probeDir = $Path
+    if (-not (Test-Path -LiteralPath $probeDir -PathType Container)) {
+        # Walk up to the nearest existing parent folder.
+        $cur = $probeDir
+        while ($cur -and -not (Test-Path -LiteralPath $cur -PathType Container)) {
+            $parent = Split-Path -Parent $cur
+            if (-not $parent -or $parent -eq $cur) { $cur = ""; break }
+            $cur = $parent
+        }
+        if (-not $cur) { return $false }
+        $probeDir = $cur
+        # Another process could create the target between checks; never create it ourselves.
     }
-    $probe = Join-Path $Path (".sq_writable_" + [guid]::NewGuid().ToString("N") + ".tmp")
+    $probe = Join-Path $probeDir (".sq_writable_" + [guid]::NewGuid().ToString("N") + ".tmp")
     try {
         [System.IO.File]::WriteAllText($probe, "ok")
         Remove-Item -LiteralPath $probe -Force -ErrorAction SilentlyContinue
@@ -497,6 +509,28 @@ function Test-WritableDirectory {
     } catch {
         return $false
     }
+}
+
+function Get-ViteReferencedFiles {
+    # Returns a hashtable of files referenced by public\build\manifest.json (keys are
+    # paths relative to public\build, forward slashes). Always includes manifest.json.
+    param([Parameter(Mandatory = $true)][string]$BuildDir)
+    $set = @{}
+    $manifestPath = Join-Path $BuildDir "manifest.json"
+    if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) { return $set }
+    $set["manifest.json"] = $true
+    $obj = Read-JsonFile -Path $manifestPath
+    if (-not $obj) { return $set }
+    foreach ($prop in $obj.PSObject.Properties) {
+        $v = $prop.Value
+        if ($null -eq $v) { continue }
+        $names = @()
+        try { $names = @($v.PSObject.Properties.Name) } catch { $names = @() }
+        if ($names -contains "file" -and $v.file) { $set[([string]$v.file).Replace("\", "/")] = $true }
+        if ($names -contains "css") { foreach ($c in @($v.css)) { if ($c) { $set[([string]$c).Replace("\", "/")] = $true } } }
+        if ($names -contains "assets") { foreach ($a in @($v.assets)) { if ($a) { $set[([string]$a).Replace("\", "/")] = $true } } }
+    }
+    return $set
 }
 
 function Invoke-PhpArtisan {

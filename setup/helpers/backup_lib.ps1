@@ -182,58 +182,6 @@ function New-UpdateBackup {
     return [PSCustomObject]@{ BackupDir = $backupDir; Manifest = $manifest; ManifestPath = (Join-Path $backupDir "manifest.json") }
 }
 
-function Get-ZipReferencedFilesFromManifest {
-    param([string]$ManifestPath)
-    $result = New-Object System.Collections.Generic.List[string]
-    $obj = Read-JsonFile -Path $ManifestPath
-    if (-not $obj) { return $result }
-    $visited = @{}
-    $queue = New-Object System.Collections.Queue
-    $queue.Enqueue($obj)
-    while ($queue.Count -gt 0) {
-        $cur = $queue.Dequeue()
-        if ($null -eq $cur) { continue }
-        if ($cur -is [string]) {
-            if ($cur -and -not $visited.ContainsKey($cur)) {
-                $visited[$cur] = $true
-                $result.Add(($cur -replace "\\", "/"))
-            }
-            continue
-        }
-        if ($cur -is [System.Collections.IEnumerable] -and -not ($cur -is [string]) -and -not ($cur -is [System.Management.Automation.PSCustomObject])) {
-            foreach ($item in $cur) { $queue.Enqueue($item) }
-            continue
-        }
-        foreach ($prop in @("file", "css", "assets")) {
-            if ($cur.PSObject.Properties.Name -contains $prop) {
-                $val = $cur.$prop
-                if ($val -is [string]) {
-                    if ($val -and -not $visited.ContainsKey($val)) {
-                        $visited[$val] = $true
-                        $result.Add(($val -replace "\\", "/"))
-                    }
-                } elseif ($val) {
-                    foreach ($v in $val) { $queue.Enqueue($v) }
-                }
-            }
-        }
-        foreach ($prop in @("imports")) {
-            if ($cur.PSObject.Properties.Name -contains $prop) {
-                foreach ($imp in $cur.$prop) {
-                    if ($imp.PSObject.Properties.Name -contains "file") {
-                        $f = $imp.file
-                        if ($f -and -not $visited.ContainsKey($f)) {
-                            $visited[$f] = $true
-                            $result.Add(($f -replace "\\", "/"))
-                        }
-                    }
-                }
-            }
-        }
-    }
-    return $result
-}
-
 function New-FullBackup {
     param(
         [Parameter(Mandatory = $true)][string]$ProjectDir,
@@ -488,9 +436,15 @@ function Restore-FilesFromBackup {
 
     if ($manifest.files -and $manifest.files.mode -eq "replaced_files") {
         $replacedDir = Join-Path $BackupDir "replaced_files"
+        $projFull = ([System.IO.Path]::GetFullPath($ProjectDir)).TrimEnd("\")
         foreach ($entry in $manifest.files.entries) {
-            $rel = Normalize-RelPath -Rel ([string]$entry.path)
-            $dest = Join-Path $ProjectDir ($rel -replace "/", "\")
+            $unsafe = Test-UnsafeRelPath -Rel ([string]$entry.path)
+            if (-not $unsafe.Safe) { throw ("Backup entry path is unsafe: " + [string]$entry.path + " (" + $unsafe.Reason + ")") }
+            $rel = $unsafe.Normalized
+            $dest = [System.IO.Path]::GetFullPath((Join-Path $projFull ($rel -replace "/", "\")))
+            if (-not $dest.StartsWith($projFull + "\", [System.StringComparison]::OrdinalIgnoreCase)) {
+                throw "Backup entry escapes the project folder: $rel"
+            }
             if ($entry.existed -eq $true) {
                 $src = Join-Path $replacedDir ($rel -replace "/", "\")
                 if ($DryRun) { $restored.Add($rel); continue }

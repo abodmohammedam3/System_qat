@@ -60,15 +60,9 @@ if (-not (Test-Path -LiteralPath $buildManifest)) {
     $failures.Add("public\build\manifest.json is missing. Run npm run build on the developer machine before packaging.")
 } else {
     try {
-        $bm = Read-JsonFile -Path $buildManifest
-        $refs = New-Object System.Collections.Generic.HashSet[string]
-        foreach ($prop in $bm.PSObject.Properties) {
-            $v = $prop.Value
-            if ($v.PSObject.Properties.Name -contains "file" -and $v.file) { [void]$refs.Add([string]$v.file) }
-            if ($v.PSObject.Properties.Name -contains "css") { foreach ($c in @($v.css)) { if ($c) { [void]$refs.Add([string]$c) } } }
-            if ($v.PSObject.Properties.Name -contains "assets") { foreach ($a in @($v.assets)) { if ($a) { [void]$refs.Add([string]$a) } } }
-        }
-        foreach ($r in $refs) {
+        $refs = Get-ViteReferencedFiles -BuildDir (Join-Path $proj "public\build")
+        foreach ($r in $refs.Keys) {
+            if ($r -eq "manifest.json") { continue }
             $ap = Join-Path $proj ("public\build\" + ($r -replace "/", "\"))
             if (-not (Test-Path -LiteralPath $ap -PathType Leaf)) { $failures.Add("Vite manifest references missing asset: $r") }
         }
@@ -119,13 +113,16 @@ $excludeDirs = @(
     (Join-Path $proj "setup\dist_updates"),
     (Join-Path $proj "setup\patch"),
     (Join-Path $proj "setup\keys"),
+    (Join-Path $proj "setup\tests"),
+    (Join-Path $proj "setup\readable"),
     (Join-Path $proj ".phpunit.cache")
 )
 if ($SkipVendor) { $excludeDirs += (Join-Path $proj "vendor") }
 
 $excludeFiles = @(
     "*.log", "*.sql", "*.sqlite", "*.zip", ".env", ".env.testing", ".env.backup*", ".env.production", ".env.local",
-    ".phpunit.result.cache", ".patch_base.txt", "update_token.txt", "System_qat_*.zip", "*.bak", "*.backup"
+    ".phpunit.result.cache", ".patch_base.txt", "update_token.txt", "System_qat_*.zip", "*.bak", "*.backup",
+    "fixed.md", "SETUP_*.md", "AI_ACCEPTANCE_TEST_PLAN.md", "CLIENT_DELIVERY_AND_UPDATE_GUIDE.md", "WORKFLOW_GUIDE.md"
 )
 
 Write-Output "[1/5] Copying project files..."
@@ -223,6 +220,11 @@ if (Test-Path -LiteralPath (Join-Path $staging ".env.testing")) { $forbidden += 
 if (Test-Path -LiteralPath (Join-Path $staging "setup\update_token.txt")) { $forbidden += "setup\update_token.txt" }
 if (Test-Path -LiteralPath (Join-Path $staging "setup\.patch_base.txt")) { $forbidden += "setup\.patch_base.txt" }
 if (Test-Path -LiteralPath (Join-Path $staging "setup\keys")) { $forbidden += "setup\keys" }
+if (Test-Path -LiteralPath (Join-Path $staging "setup\tests")) { $forbidden += "setup\tests" }
+if (Test-Path -LiteralPath (Join-Path $staging "setup\readable")) { $forbidden += "setup\readable" }
+foreach ($envF in (Get-ChildItem -LiteralPath $staging -File -Force -Filter ".env.*" -ErrorAction SilentlyContinue)) {
+    if ($envF.Name -ne ".env.example") { $forbidden += $envF.Name }
+}
 if (Test-Path -LiteralPath (Join-Path $staging "scripts")) { $forbidden += "scripts" }
 if (Test-Path -LiteralPath (Join-Path $staging "tests")) { $forbidden += "tests" }
 if (Test-Path -LiteralPath (Join-Path $staging "node_modules")) { $forbidden += "node_modules" }

@@ -150,7 +150,7 @@ try {
         $dbPort = 3306
         [void][int]::TryParse((Read-EnvValue -ProjectDir $ProjectDir -Key "DB_PORT" -Default "3306"), [ref]$dbPort)
         $serverUp = $false
-        if ($rt.Running) { $serverUp = $true } elseif (Test-TcpPort -Port $appPort -ComputerName $dbHost) { $serverUp = Test-AppHttp -Url "http://127.0.0.1:$appPort" }
+        if ($rt.Running) { $serverUp = $true } elseif (Test-TcpPort -Port $appPort -ComputerName "127.0.0.1") { $serverUp = Test-AppHttp -Url "http://127.0.0.1:$appPort" }
         $mysqlUp = Test-TcpPort -Port $dbPort -ComputerName $dbHost
         Write-Output ("SERVER=" + $(if ($serverUp) { "RUNNING" } else { "STOPPED" }))
         Write-Output ("URL=http://127.0.0.1:" + $(if ($rt.Running -and $rt.Port -gt 0) { $rt.Port } else { $appPort }))
@@ -236,23 +236,32 @@ try {
     $rtDir = Join-Path $ProjectDir "storage\app\runtime"
     New-Item -ItemType Directory -Force -Path $rtDir | Out-Null
     $router = Join-Path $ProjectDir "vendor\laravel\framework\src\Illuminate\Foundation\resources\server.php"
-    $phpArgs = @("-S", "127.0.0.1:$appPort", "-t", "public")
-    if (Test-Path -LiteralPath $router) { $phpArgs += $router }
+    $publicDir = Join-Path $ProjectDir "public"
     $outLog = Join-Path $logDir "server.out.log"
     $errLog = Join-Path $logDir "server.err.log"
     Write-Log "Starting PHP server on port $appPort ($portSource)."
+    # Laravel's server.php uses getcwd() as the public folder. PHP must run with public\ as
+    # the working directory and -t . as the document root, otherwise it fails with
+    # "require_once(.../index.php): Failed to open stream".
+    $useRouter = Test-Path -LiteralPath $router
+    $workDir = if ($useRouter) { $publicDir } else { $ProjectDir }
+    $phpArgs = if ($useRouter) { @("-S", "127.0.0.1:$appPort", "-t", ".", $router) } else { @((Join-Path $ProjectDir "artisan"), "serve", "--host=127.0.0.1", "--port=$appPort") }
     # Spawn detached through WMI so the background server does not inherit console/pipe handles
     # from the launcher process (the launcher must return immediately).
     $routerArg = ""
-    if (Test-Path -LiteralPath $router) { $routerArg = ' "' + $router + '"' }
-    $cmdLine = 'cmd.exe /c ""' + $phpExe + '" -S 127.0.0.1:' + $appPort + ' -t public' + $routerArg + ' >> "' + $outLog + '" 2>> "' + $errLog + '""'
+    if ($useRouter) { $routerArg = ' "' + $router + '"' }
+    if ($useRouter) {
+        $cmdLine = 'cmd.exe /c ""' + $phpExe + '" -S 127.0.0.1:' + $appPort + ' -t .' + $routerArg + ' >> "' + $outLog + '" 2>> "' + $errLog + '""'
+    } else {
+        $cmdLine = 'cmd.exe /c ""' + $phpExe + '" "' + (Join-Path $ProjectDir "artisan") + '" serve --host=127.0.0.1 --port=' + $appPort + ' >> "' + $outLog + '" 2>> "' + $errLog + '""'
+    }
     $spawned = $false
     try {
-        $create = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $cmdLine; CurrentDirectory = $ProjectDir } -ErrorAction Stop
+        $create = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $cmdLine; CurrentDirectory = $workDir } -ErrorAction Stop
         if ($create.ReturnValue -eq 0) { $spawned = $true }
     } catch { }
     if (-not $spawned) {
-        $proc = Start-Process -FilePath $phpExe -ArgumentList $phpArgs -WorkingDirectory $ProjectDir -WindowStyle Hidden -PassThru -RedirectStandardOutput $outLog -RedirectStandardError $errLog
+        $proc = Start-Process -FilePath $phpExe -ArgumentList $phpArgs -WorkingDirectory $workDir -WindowStyle Hidden -PassThru -RedirectStandardOutput $outLog -RedirectStandardError $errLog
     }
 
     $ready = $false

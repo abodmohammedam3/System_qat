@@ -145,17 +145,11 @@ try {
     if (Test-Path -LiteralPath $bmPath) {
         try {
             $bm = Read-JsonFile -Path $bmPath
-            $entryCount = 0
+            $entryCount = @($bm.PSObject.Properties).Count
             $missingAssets = 0
-            $refs = New-Object System.Collections.Generic.HashSet[string]
-            foreach ($prop in $bm.PSObject.Properties) {
-                $entryCount++
-                $v = $prop.Value
-                if ($v.PSObject.Properties.Name -contains "file" -and $v.file) { [void]$refs.Add([string]$v.file) }
-                if ($v.PSObject.Properties.Name -contains "css") { foreach ($c in @($v.css)) { if ($c) { [void]$refs.Add([string]$c) } } }
-                if ($v.PSObject.Properties.Name -contains "assets") { foreach ($a in @($v.assets)) { if ($a) { [void]$refs.Add([string]$a) } } }
-            }
-            foreach ($r in $refs) {
+            $refs = Get-ViteReferencedFiles -BuildDir (Join-Path $ProjectDir "public\build")
+            foreach ($r in $refs.Keys) {
+                if ($r -eq "manifest.json") { continue }
                 $ap = Join-Path $ProjectDir ("public\build\" + ($r -replace "/", "\"))
                 if (-not (Test-Path -LiteralPath $ap)) { $missingAssets++ }
             }

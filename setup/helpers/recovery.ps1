@@ -32,9 +32,14 @@ try {
     if (-not $ProjectDir) { throw "System_qat project folder was not found." }
     $phpExe = Get-ProjectPhpExe -ProjectDir $ProjectDir -SetupDir $SetupDir
     if (-not $phpExe) { throw "PHP 8.2+ was not found." }
-    $logDir = Join-Path $ProjectDir "storage\logs"
-    if (-not (Test-Path -LiteralPath $logDir)) { New-Item -ItemType Directory -Force -Path $logDir | Out-Null }
-    Set-LogFile -Path (Join-Path $logDir "recovery.log")
+    if ($DryRun) {
+        # Dry run must not create files or folders inside the project.
+        Set-LogFile -Path (Join-Path $env:TEMP ("sq_recovery_dryrun_" + (Get-Date -Format "yyyyMMdd_HHmmss") + ".log"))
+    } else {
+        $logDir = Join-Path $ProjectDir "storage\logs"
+        if (-not (Test-Path -LiteralPath $logDir)) { New-Item -ItemType Directory -Force -Path $logDir | Out-Null }
+        Set-LogFile -Path (Join-Path $logDir "recovery.log")
+    }
 
     switch ($Action) {
         "status" {

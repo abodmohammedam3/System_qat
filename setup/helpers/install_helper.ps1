@@ -345,6 +345,23 @@ switch ($Action) {
             } catch {}
         }
 
+        # If a mysqld process already exists (for example a hidden instance from an earlier
+        # run that is still starting up), never launch a second copy: it would fail to open
+        # ibdata1 and could look like data corruption. Wait for the existing one instead.
+        $existing = @()
+        try {
+            $existing = @(Get-CimInstance Win32_Process -Filter "Name='mysqld.exe'" -ErrorAction SilentlyContinue)
+        } catch { }
+        if ($existing.Count -gt 0) {
+            for ($i = 0; $i -lt 60; $i++) {
+                if (Test-PortOpen 3306) { Write-Output "MYSQL=UP"; exit 0 }
+                Start-Sleep -Milliseconds 500
+            }
+            Write-Output "MYSQL=DOWN"
+            Write-Output "MYSQL_ALREADY_RUNNING_BUT_NOT_LISTENING"
+            exit 1
+        }
+
         $dir = Get-XamppDir $XamppDir
         if (-not $dir) { Write-Output "MYSQL=DOWN"; Write-Output "XAMPP_NOT_FOUND"; exit 1 }
         $mysqld = Join-Path $dir "mysql\bin\mysqld.exe"
@@ -356,7 +373,7 @@ switch ($Action) {
                 Start-Process -FilePath $mysqld -ArgumentList @("--standalone") -WindowStyle Hidden
             }
         }
-        for ($i = 0; $i -lt 40; $i++) {
+        for ($i = 0; $i -lt 80; $i++) {
             Start-Sleep -Milliseconds 500
             if (Test-PortOpen 3306) { Write-Output "MYSQL=UP"; exit 0 }
         }
@@ -462,14 +479,17 @@ cd /d "$ProjectDir"
         )
         Write-Utf8NoBom (Join-Path $rtDir "launcher.env") (($lines -join "`r`n") + "`r`n")
 
+        # Laravel's server.php uses getcwd() as the public folder, so PHP must run with the
+        # public folder as the working directory (and -t . as the document root).
         # php -S starts in about 0.7s; artisan serve needs about 4s on Windows.
         $vbs = @"
 Set fso = CreateObject("Scripting.FileSystemObject")
 Set sh = CreateObject("WScript.Shell")
 proj = "$ProjectDir"
+pub = proj & "\public"
 router = proj & "\vendor\laravel\framework\src\Illuminate\Foundation\resources\server.php"
 If fso.FileExists(router) Then
-    sh.Run "cmd /c cd /d """ & proj & """ && ""$PhpExe"" -S 127.0.0.1:$Port -t public """ & router & """", 0, False
+    sh.Run "cmd /c cd /d """ & pub & """ && ""$PhpExe"" -S 127.0.0.1:$Port -t . """ & router & """", 0, False
 Else
     sh.Run "cmd /c cd /d """ & proj & """ && ""$PhpExe"" artisan serve --host=127.0.0.1 --port=$Port", 0, False
 End If
@@ -532,10 +552,11 @@ End If
             Start-Process -FilePath "wscript.exe" -ArgumentList @("`"$vbs`"") -WindowStyle Hidden
         } elseif ($PhpExe -and (Test-Path $PhpExe)) {
             $router = Join-Path $ProjectDir "vendor\laravel\framework\src\Illuminate\Foundation\resources\server.php"
+            $publicDir = Join-Path $ProjectDir "public"
             $serveCmd = if (Test-Path $router) {
-                "cd /d `"$ProjectDir`" && `"$PhpExe`" -S 127.0.0.1:$Port -t public `"$router`""
+                "cd /d `"$publicDir`" && `"$PhpExe`" -S 127.0.0.1:$Port -t . `"$router`""
             } else {
-                "cd /d `"$ProjectDir`" && `"$PhpExe`" artisan serve --host=127.0.0.1 --port=$Port"
+                "cd /d `"$ProjectDir`" && `"$PhpExe`" `"$ProjectDir\artisan`" serve --host=127.0.0.1 --port=$Port"
             }
             Start-Process -FilePath "cmd.exe" -WindowStyle Hidden -ArgumentList @("/c", $serveCmd)
         } else {
