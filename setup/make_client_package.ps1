@@ -183,6 +183,7 @@ $required = @(
     "setup\System_qat_Restart.bat",
     "setup\Create_Diagnostics_Report.bat",
     "setup\System_qat_Recovery.bat",
+    "setup\System_qat_Uninstall.bat",
     "setup\1_update_patch_dynamic.bat",
     "setup\4_update_from_github.bat",
     "setup\make_patch.bat",

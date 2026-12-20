@@ -99,6 +99,7 @@ function Stop-ProjectServers {
             }
         }
     }
+    $accessDenied = $false
     foreach ($t in $targets) {
         try {
             $proc = Get-Process -Id $t.ProcessId -ErrorAction SilentlyContinue
@@ -111,8 +112,12 @@ function Stop-ProjectServers {
             $stopped++
             Write-Log "Stopped server process PID=$($t.ProcessId)."
         } catch {
+            if ($_.Exception.Message -match 'Access is denied|UnauthorizedAccess') { $accessDenied = $true }
             Write-Log "Could not stop process PID=$($t.ProcessId): $($_.Exception.Message)" "WARN"
         }
+    }
+    if ($accessDenied -and -not $NoUI) {
+        Show-UiMessage "Could not stop an existing server process started as Administrator.`n`nRight-click System_qat_Restart.bat (or System_qat_Stop.bat) and choose 'Run as administrator'."
     }
     $rtDir = Join-Path $ProjectPath "storage\app\runtime"
     foreach ($f in @("server.json", "server.pid")) {
@@ -257,7 +262,13 @@ try {
     }
     $spawned = $false
     try {
-        $create = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $cmdLine; CurrentDirectory = $workDir } -ErrorAction Stop
+        $startupClass = Get-CimClass -ClassName Win32_ProcessStartup -ErrorAction Stop
+        $startupInfo = New-CimInstance -CimClass $startupClass -ClientOnly -Property @{ ShowWindow = [uint16]0 } -ErrorAction Stop
+        $create = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{
+            CommandLine               = $cmdLine
+            CurrentDirectory          = $workDir
+            ProcessStartupInformation = $startupInfo
+        } -ErrorAction Stop
         if ($create.ReturnValue -eq 0) { $spawned = $true }
     } catch { }
     if (-not $spawned) {

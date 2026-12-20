@@ -231,6 +231,35 @@ switch ($cmd) {
             exit(22);
         }
 
+    case 'needs-seed':
+        $cfg = getDbConfig($projectDir);
+        if ($cfg['database'] === '') {
+            fwrite(STDERR, "DB_DATABASE is empty in .env\n");
+            exit(20);
+        }
+        try {
+            $pdo = createPdo($cfg, true);
+            $needsSeed = false;
+            foreach (['characcount', 'roles'] as $tbl) {
+                $stmtTbl = $pdo->prepare('SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?');
+                $stmtTbl->execute([$cfg['database'], $tbl]);
+                if ((int)$stmtTbl->fetchColumn() === 0) {
+                    $needsSeed = true;
+                    break;
+                }
+                $cnt = (int)$pdo->query('SELECT COUNT(*) FROM `' . $tbl . '`')->fetchColumn();
+                if ($cnt === 0) {
+                    $needsSeed = true;
+                    break;
+                }
+            }
+            echo 'NEEDS_SEED=' . ($needsSeed ? '1' : '0') . "\n";
+            exit(0);
+        } catch (Throwable $e) {
+            fwrite(STDERR, 'Seed check failed: ' . $e->getMessage() . "\n");
+            exit(25);
+        }
+
     case 'create-db':
         $cfg = getDbConfig($projectDir);
         if ($cfg['database'] === '') {

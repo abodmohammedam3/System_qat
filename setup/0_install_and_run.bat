@@ -39,6 +39,14 @@ if errorlevel 1 (
     exit /b 0
 )
 
+:: Prevent two concurrent installer runs from clobbering install_log.txt and robocopy.
+powershell -NoProfile -Command "Start-Sleep -Milliseconds 400; $c=@(Get-CimInstance Win32_Process -Filter \"Name='cmd.exe'\" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -like '*0_install_and_run.bat*' }).Count; if($c -gt 1){exit 1}else{exit 0}" >nul 2>&1
+if errorlevel 1 (
+    echo [WARNING] Another instance of 0_install_and_run.bat is already running.
+    if not "%SQ_NO_PAUSE%"=="1" pause
+    exit /b 1
+)
+
 :: --- 1. Find the project that must be installed ---
 set "STEP_NAME=Detect Source Project"
 set "SRC_PROJECT="
@@ -318,9 +326,13 @@ if !RC! neq 0 (
 )
 call :Log "[OK] Migrations completed."
 
-if "%DB_STATE%"=="EMPTY" (
+set "NEEDS_SEED=0"
+if "%DB_STATE%"=="EMPTY" set "NEEDS_SEED=1"
+for /f "tokens=1,* delims==" %%A in ('""%PHP_EXE%" "%HELPERS_DIR%\db_helper.php" needs-seed "%PROJECT_DIR%" 2^>nul"') do if /i "%%A"=="NEEDS_SEED" set "NEEDS_SEED=%%B"
+
+if "%NEEDS_SEED%"=="1" (
     set "STEP_NAME=Seed Initial Data"
-    echo [INFO] First installation: seeding chart of accounts, roles, and screens...
+    echo [INFO] Seeding chart of accounts, roles, and screens...
     echo [INFO] Admin account will be created via browser first-time setup (/setup).
     "%PHP_EXE%" "%PROJECT_DIR%\artisan" db:seed --force >> "%LOG_FILE%" 2>&1
     set "RC=!errorlevel!"
@@ -333,6 +345,8 @@ if "%DB_STATE%"=="EMPTY" (
     echo [INFO] Last lines of the seeder output:
     powershell -NoProfile -Command "Get-Content -LiteralPath '%LOG_FILE%' -Tail 12"
     call :Log "[OK] Seeders completed."
+) else (
+    call :Log "[OK] Existing chart of accounts and roles detected; seeders skipped."
 )
 
 :: --- 13. Storage link and caches ---
@@ -406,6 +420,15 @@ echo [INFO] Starting the system now...
 echo.
 
 call "%PROJECT_DIR%\setup\System_qat_Launcher.bat"
+set "LAUNCH_RC=%errorlevel%"
+if %LAUNCH_RC% neq 0 (
+    echo.
+    echo [WARNING] Installation finished, but the launcher returned code %LAUNCH_RC%.
+    echo           Check %PROJECT_DIR%\storage\logs\launcher.log or use the Desktop shortcut.
+    call :Log "[WARNING] Launcher exited with code %LAUNCH_RC%."
+    if not "%SQ_NO_PAUSE%"=="1" pause
+    exit /b %LAUNCH_RC%
+)
 exit /b 0
 
 :Log

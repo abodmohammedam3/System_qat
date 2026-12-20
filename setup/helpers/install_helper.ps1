@@ -167,6 +167,12 @@ switch ($Action) {
         }
         $found = Get-XamppDir $target
         if (-not $found) { Write-Output "XAMPP_INSTALL_FAILED=not found after install"; exit 5 }
+        foreach ($sub in @("mysql\data", "tmp")) {
+            $subPath = Join-Path $found $sub
+            if (Test-Path -LiteralPath $subPath) {
+                & icacls $subPath /grant "*S-1-5-32-545:(OI)(CI)M" /T /C /Q 2>&1 | Out-Null
+            }
+        }
         Write-Output "XAMPP_DIR=$found"
         exit 0
     }
@@ -366,11 +372,16 @@ switch ($Action) {
         if (-not $dir) { Write-Output "MYSQL=DOWN"; Write-Output "XAMPP_NOT_FOUND"; exit 1 }
         $mysqld = Join-Path $dir "mysql\bin\mysqld.exe"
         $ini = Join-Path $dir "mysql\bin\my.ini"
+        $dataDir = Join-Path $dir "mysql\data"
+        if (Test-Path -LiteralPath $dataDir) {
+            & icacls $dataDir /grant "*S-1-5-32-545:(OI)(CI)M" /T /C /Q 2>&1 | Out-Null
+        }
+        $workDir = if (Test-Path -LiteralPath $dataDir) { $dataDir } else { $dir }
         if (Test-Path $mysqld) {
             if (Test-Path $ini) {
-                Start-Process -FilePath $mysqld -ArgumentList @("--defaults-file=`"$ini`"", "--standalone") -WindowStyle Hidden
+                Start-Process -FilePath $mysqld -WorkingDirectory $workDir -ArgumentList @("--defaults-file=`"$ini`"", "--standalone") -WindowStyle Hidden
             } else {
-                Start-Process -FilePath $mysqld -ArgumentList @("--standalone") -WindowStyle Hidden
+                Start-Process -FilePath $mysqld -WorkingDirectory $workDir -ArgumentList @("--standalone") -WindowStyle Hidden
             }
         }
         for ($i = 0; $i -lt 80; $i++) {
@@ -449,7 +460,11 @@ cd /d "$ProjectDir"
 
     "create-shortcut" {
         if (-not $LauncherPath -or -not (Test-Path $LauncherPath)) { Write-Output "LAUNCHER_MISSING"; exit 2 }
-        $desktop = [Environment]::GetFolderPath("Desktop")
+        # Prefer Public Desktop so the shortcut is visible even when the installer elevated to a different admin account.
+        $desktop = [Environment]::GetFolderPath("CommonDesktopDirectory")
+        if (-not $desktop -or -not (Test-Path -LiteralPath $desktop)) {
+            $desktop = [Environment]::GetFolderPath("Desktop")
+        }
         $lnk = Join-Path $desktop "System_qat.lnk"
         $ws = New-Object -ComObject WScript.Shell
         $sc = $ws.CreateShortcut($lnk)
