@@ -94,7 +94,7 @@ if not exist ".env" (
         if "!INPUT_DB_USER!"=="" set "INPUT_DB_USER=root"
         set /p "INPUT_DB_PASS=         MySQL Password [Enter for empty]: "
     )
-    "%PHP_EXE%" "%HELPERS_DIR%\db_helper.php" init-local-env "%PROJECT_DIR%" "!INPUT_DB_USER!" "!INPUT_DB_PASS!" "%APP_PORT%" >> "%LOG_FILE%" 2>&1
+    "%PHP_EXE%" "%HELPERS_DIR%\db_helper.php" init-local-env "%PROJECT_DIR%" "!INPUT_DB_USER!" "%APP_PORT%" "!INPUT_DB_PASS!" >> "%LOG_FILE%" 2>&1
     set "RC=!errorlevel!"
     if !RC! neq 0 (
         popd

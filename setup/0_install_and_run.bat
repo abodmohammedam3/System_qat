@@ -193,7 +193,7 @@ if not exist ".env" (
         exit /b 1
     )
     copy /y ".env.example" ".env" >nul
-    "%PHP_EXE%" "%HELPERS_DIR%\db_helper.php" init-local-env "%PROJECT_DIR%" "root" "" "%APP_PORT%" >> "%LOG_FILE%" 2>&1
+    "%PHP_EXE%" "%HELPERS_DIR%\db_helper.php" init-local-env "%PROJECT_DIR%" "root" "%APP_PORT%" "" >> "%LOG_FILE%" 2>&1
     call :Log "[OK] .env created for local HTTP on port %APP_PORT%."
 ) else (
     call :Log "[OK] Existing .env preserved."
@@ -206,7 +206,7 @@ if errorlevel 1 (
     set /p "INPUT_DB_USER=         MySQL username [Enter for root]: "
     if "!INPUT_DB_USER!"=="" set "INPUT_DB_USER=root"
     set /p "INPUT_DB_PASS=         MySQL password [Enter if none]: "
-    "%PHP_EXE%" "%HELPERS_DIR%\db_helper.php" init-local-env "%PROJECT_DIR%" "!INPUT_DB_USER!" "!INPUT_DB_PASS!" "%APP_PORT%" >> "%LOG_FILE%" 2>&1
+    "%PHP_EXE%" "%HELPERS_DIR%\db_helper.php" init-local-env "%PROJECT_DIR%" "!INPUT_DB_USER!" "%APP_PORT%" "!INPUT_DB_PASS!" >> "%LOG_FILE%" 2>&1
     "%PHP_EXE%" "%HELPERS_DIR%\db_helper.php" test-db-server "%PROJECT_DIR%" >nul 2>&1
     if errorlevel 1 (
         popd

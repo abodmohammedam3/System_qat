@@ -248,7 +248,17 @@ if ($installerExe) {
 
 Write-Output "[4/5] Compressing..."
 $zipPath = Join-Path $OutDir ($PackageName + ".zip")
-if (Test-Path -LiteralPath $zipPath) { Remove-Item -LiteralPath $zipPath -Force }
+if (Test-Path -LiteralPath $zipPath) {
+    # An existing file with the SAME NAME could be an older build; refuse to
+    # overwrite silently so the developer never ships a stale package by mistake.
+    $oldHash = Get-Sha256Hex -Path $zipPath
+    $oldTime = (Get-Item -LiteralPath $zipPath).LastWriteTime.ToString("yyyy-MM-dd HH:mm:ss")
+    Write-Warning "A package with the SAME NAME already exists: $zipPath"
+    Write-Warning "Built at: $oldTime | SHA256: $oldHash"
+    Write-Warning "Delete or rename the old file if it is obsolete, then run again."
+    Remove-Item -LiteralPath $stagingRoot -Recurse -Force -ErrorAction SilentlyContinue
+    exit 7
+}
 $tar = Join-Path $env:SystemRoot "System32\tar.exe"
 if (Test-Path -LiteralPath $tar) {
     & $tar -a -c -f $zipPath -C $stagingRoot "System_qat"

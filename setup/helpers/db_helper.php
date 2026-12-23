@@ -119,9 +119,12 @@ switch ($cmd) {
             fwrite(STDERR, ".env not found in $projectDir\n");
             exit(15);
         }
+        // Arg order: <project> <user> <port> <password>
+        // Port comes BEFORE password so an empty password (dropped by cmd.exe as "")
+        // can never shift the port into the password slot.
         $dbUser = ($argv[3] ?? '') !== '' ? $argv[3] : 'root';
-        $dbPass = $argv[4] ?? '';
-        $appPort = ($argv[5] ?? '') !== '' ? $argv[5] : '8000';
+        $appPort = ($argv[4] ?? '') !== '' ? $argv[4] : '8000';
+        $dbPass = $argv[5] ?? '';
 
         $formatEnvVal = static function (string $val): string {
             if ($val === '') {
