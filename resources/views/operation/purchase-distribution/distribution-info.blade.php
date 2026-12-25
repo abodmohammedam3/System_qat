@@ -13,7 +13,7 @@
         </div>
 
         {{-- شريط التبويبات --}}
-        <div id="invoicesTabsBox" class="d-flex flex-wrap gap-1 align-items-center">
+        <div id="invoicesTabsBox" class="d-flex flex-nowrap gap-1 align-items-center pb-1" style="overflow-x:auto;">
             <div class="text-muted small text-center w-100 py-2">
                 <i class="bi bi-inbox fs-4 d-block mb-1 opacity-50"></i>
                 لم تُضف فواتير بعد — اضغط «إضافة فاتورة» للبدء.

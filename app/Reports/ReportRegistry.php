@@ -15,6 +15,9 @@ use App\Reports\Sales\SalesInvoicesReport;
 use App\Reports\Sales\SalesReturnsReport;
 use App\Reports\Purchases\DistributionReport;
 use App\Reports\Purchases\DistributionSummaryReport;
+use App\Reports\Purchases\DistributionRemainingReport;
+use App\Reports\Sales\DistributionInvoicesReport;
+use App\Reports\Sales\DistributionProfitReport;
 use App\Reports\Purchases\PurchaseInvoicesReport;
 use App\Reports\Purchases\PurchaseReturnsReport;
 use InvalidArgumentException;
@@ -47,6 +50,9 @@ class ReportRegistry
         'purchase-returns'  => PurchaseReturnsReport::class,
         'distributions'          => DistributionReport::class,
         'distribution-summary'   => DistributionSummaryReport::class,
+        'distribution-remaining' => DistributionRemainingReport::class,
+        'distribution-invoices'  => DistributionInvoicesReport::class,
+        'distribution-profit'    => DistributionProfitReport::class,
     ];
 
     /**

@@ -658,7 +658,7 @@ document.addEventListener('DOMContentLoaded', () => {
             const supplier = inv.supplier || '—';
 
             const wrapper = document.createElement('div');
-            wrapper.className = 'd-flex align-items-stretch';
+            wrapper.className = 'd-flex align-items-stretch flex-shrink-0';
             wrapper.innerHTML = `
                 <button type="button"
                         class="btn btn-sm ${isActive ? 'btn-primary' : 'btn-outline-secondary'} d-flex align-items-center gap-2 rounded-end-0"
