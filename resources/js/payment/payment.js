@@ -376,7 +376,15 @@ function initPaymentVoucherPage() {
                 currentBalanceInfo = {
                     id: account.id,
                     name: account.name,
+                    // الرصيد الأصلي بعملة الصندوق/البنك
                     balance: parseFloat(account.balance) || 0,
+                    // الرصيد بعملة النظام — للمقارنة مع المبلغ المحلي
+                    base_balance: parseFloat(
+                        account.base_balance !== undefined && account.base_balance !== null
+                            ? account.base_balance
+                            : account.balance
+                    ) || 0,
+                    currency_code: account.currency_code || null,
                 };
 
                 const paymentAccountID = document.getElementById('PaymentAccountID');
@@ -779,7 +787,12 @@ function initPaymentVoucherPage() {
 
         if (currentBalanceInfo) {
             const localAmount = amount * exchangeRate;
-            let available = currentBalanceInfo.balance;
+            // المقارنة دائماً بعملة النظام (base_balance)
+            let available =
+                currentBalanceInfo.base_balance !== undefined &&
+                currentBalanceInfo.base_balance !== null
+                    ? currentBalanceInfo.base_balance
+                    : currentBalanceInfo.balance;
 
             if (
                 state.mode === 'edit' &&
@@ -1473,6 +1486,7 @@ function initPaymentVoucherPage() {
                 id: v.paymentAccountID,
                 name: v.paymentAccountName,
                 balance: parseFloat(balance.payment?.before ?? v.paymentBalanceBefore) || 0,
+                base_balance: parseFloat(balance.payment?.before ?? v.paymentBalanceBefore) || 0,
             };
 
             originalPaymentAccountID = v.paymentAccountID;

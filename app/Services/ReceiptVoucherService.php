@@ -182,6 +182,11 @@ class ReceiptVoucherService
         try {
             return DB::transaction(function () use ($data) {
                 $userId = Auth::id();
+
+                if ($error = self::validateCurrency($data)) {
+                    throw new \RuntimeException($error);
+                }
+
                 $manualNumberProvided = ! empty($data['voucherNumber']);
 
                 $amount = (float) ($data['amount'] ?? 0);
@@ -267,6 +272,10 @@ class ReceiptVoucherService
                     );
                 }
 
+                if ($error = self::validateCurrency($data, $voucher)) {
+                    throw new \RuntimeException($error);
+                }
+
                 unset($data['voucherNumber']);
 
                 $amount = (float) ($data['amount'] ?? $voucher->amount);
@@ -317,6 +326,10 @@ class ReceiptVoucherService
 
                 if ($voucher->is_posted) {
                     throw new \RuntimeException('السند مُرحّل بالفعل.');
+                }
+
+                if ($error = self::validateCurrency([], $voucher)) {
+                    throw new \RuntimeException($error);
                 }
 
                 self::postVoucherInternal($voucher, Auth::id());
@@ -556,7 +569,12 @@ class ReceiptVoucherService
             $rows[] = $row;
         }
 
-        return ['error' => false, 'type' => $type, 'rows' => $rows];
+        // فصل الرصيد الأصلي (بعملة الصندوق/البنك) عن الرصيد المحلي
+        return [
+            'error' => false,
+            'type'  => $type,
+            'rows'  => AccountBalanceService::splitPickerBalances($rows, $type),
+        ];
     }
 
     private static function filterAccountIdsByCurrency(
@@ -779,6 +797,59 @@ class ReceiptVoucherService
         return 'سند قبض رقم ' . $voucher->voucherNumber
             . ' - '
             . ($voucher->creditAccount?->accName ?? '');
+    }
+
+    /**
+     * فحص عملة السند مقابل عملة حساب الصندوق/البنك وسعر الصرف.
+     * لا يُسمح بسند بعملة تختلف عن عملة الصندوق الدائن/المدين.
+     */
+    private static function validateCurrency(array $data, ?ReceiptVoucher $voucher = null): ?string
+    {
+        $coinsID        = (int) ($data['coinsID'] ?? $voucher?->coinsID ?? 0);
+        $exchangeRate   = (float) ($data['exchangeRate'] ?? $voucher?->exchangeRate ?? 1);
+        $debitAccountID = (int) ($data['debitAccountID'] ?? $voucher?->debitAccountID ?? 0);
+
+        if ($coinsID <= 0) {
+            return 'العملة مطلوبة.';
+        }
+
+        if (! is_finite($exchangeRate) || $exchangeRate <= 0) {
+            return 'سعر الصرف يجب أن يكون أكبر من صفر.';
+        }
+
+        $coin = Coin::query()->find($coinsID);
+
+        if (! $coin) {
+            return 'العملة المحددة غير موجودة.';
+        }
+
+        if ((int) $coin->coinsSystem === 1 && abs($exchangeRate - 1.0) > 0.000001) {
+            return 'سعر صرف العملة الأساسية يجب أن يساوي 1.';
+        }
+
+        $accountCoinID = self::resolveAccountCoinId($debitAccountID);
+
+        if ($accountCoinID > 0 && $accountCoinID !== $coinsID) {
+            return 'عملة السند يجب أن تطابق عملة الصندوق/البنك المختار.';
+        }
+
+        return null;
+    }
+
+    /** عملة الصندوق/البنك المرتبط بالحساب (0 إن لم يكن مرتبطاً) */
+    private static function resolveAccountCoinId(int $accountID): int
+    {
+        if ($accountID <= 0) {
+            return 0;
+        }
+
+        $coinID = Box::query()->where('accountID', $accountID)->value('coinsID');
+
+        if ((int) $coinID > 0) {
+            return (int) $coinID;
+        }
+
+        return (int) Bank::query()->where('accountID', $accountID)->value('coinsID');
     }
 
     private static function calculateLocalAmount(

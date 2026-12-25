@@ -361,6 +361,119 @@ class AccountBalanceService
     }
 
     // =========================================================
+    // أرصدة أصلية (بعملة الحساب/الصندوق)
+    // =========================================================
+
+    /**
+     * الرصيد الأصلي لعدة حسابات، كل حساب بعملته المرتبطة (عملة الصندوق/البنك).
+     * يُحسب من المبالغ الأصلية في أسطر القيود التي تحمل عملة الحساب نفسها،
+     * وفق طبيعة الحساب المحاسبية. لا تُجمع عملات مختلفة معاً.
+     *
+     * @param  array<int, int>  $accountCoinIDs  accountID => coinsID
+     * @return array<int, float>                  accountID => الرصيد الأصلي
+     */
+    public static function getNativeBalances(array $accountCoinIDs): array
+    {
+        $pairs = [];
+
+        foreach ($accountCoinIDs as $accountID => $coinID) {
+            $accountID = (int) $accountID;
+            $coinID    = (int) $coinID;
+
+            if ($accountID > 0 && $coinID > 0) {
+                $pairs[$accountID] = $coinID;
+            }
+        }
+
+        if (empty($pairs)) {
+            return [];
+        }
+
+        $accountIDs = array_keys($pairs);
+        $coinIDs    = array_values(array_unique($pairs));
+
+        $totals = JournalEntryLine::query()
+            ->whereIn('accountID', $accountIDs)
+            ->whereIn('coinsID', $coinIDs)
+            ->select(['accountID', 'coinsID'])
+            ->selectRaw('COALESCE(SUM(debit), 0) AS total_debit')
+            ->selectRaw('COALESCE(SUM(credit), 0) AS total_credit')
+            ->groupBy('accountID', 'coinsID')
+            ->get();
+
+        $natures = CharAccount::query()
+            ->whereIn('accountID', $accountIDs)
+            ->pluck('nature', 'accountID')
+            ->all();
+
+        $rowsByAccount = [];
+
+        foreach ($totals as $row) {
+            $rowsByAccount[(int) $row->accountID][(int) $row->coinsID] = $row;
+        }
+
+        $balances = [];
+
+        foreach ($pairs as $accountID => $coinID) {
+            $row = $rowsByAccount[$accountID][$coinID] ?? null;
+
+            $balances[$accountID] = $row
+                ? self::calculateBalance(
+                    (float) ($row->total_debit ?? 0),
+                    (float) ($row->total_credit ?? 0),
+                    (int) ($natures[$accountID] ?? 0)
+                )
+                : 0.0;
+        }
+
+        return $balances;
+    }
+
+    /**
+     * فصل الرصيد الأصلي عن المحلي في صفوف قوائم اختيار الحسابات:
+     *   - الصندوق/البنك: balance = الرصيد بعملة الصندوق، base_balance = بعملة النظام.
+     *   - باقي الحسابات: balance = بعملة النظام، base_balance = نفسه.
+     *
+     * @param  array<int, array<string, mixed>>  $rows
+     * @return array<int, array<string, mixed>>
+     */
+    public static function splitPickerBalances(array $rows, string $type): array
+    {
+        if (empty($rows)) {
+            return $rows;
+        }
+
+        $isCashOrBank = in_array($type, ['cash', 'bank'], true);
+
+        $map = [];
+
+        if ($isCashOrBank) {
+            foreach ($rows as $row) {
+                $coinID = (int) ($row['currency_id'] ?? 0);
+
+                if (! empty($row['id']) && $coinID > 0) {
+                    $map[(int) $row['id']] = $coinID;
+                }
+            }
+        }
+
+        $native = $isCashOrBank ? self::getNativeBalances($map) : [];
+
+        foreach ($rows as $index => $row) {
+            $rows[$index]['base_balance'] = (float) ($row['balance'] ?? 0);
+
+            if ($isCashOrBank && ! empty($row['currency_id'])) {
+                $rows[$index]['balance'] = (float) ($native[(int) $row['id']] ?? 0);
+                $rows[$index]['balance_currency'] = $row['currency_code'] ?? null;
+            } else {
+                $rows[$index]['balance_currency'] = null;
+            }
+        }
+
+        return $rows;
+    }
+
+    // =========================================================
     // BALANCE AROUND ENTRY
     // =========================================================
 

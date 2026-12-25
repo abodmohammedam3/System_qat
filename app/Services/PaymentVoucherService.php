@@ -746,7 +746,28 @@ class PaymentVoucherService
             $rows[] = $row;
         }
 
-        return ['error' => false, 'type' => $type, 'rows' => $rows];
+                // فصل الرصيد الأصلي (بعملة الصندوق/البنك) عن الرصيد المحلي
+        return [
+            'error' => false,
+            'type'  => $type,
+            'rows'  => AccountBalanceService::splitPickerBalances($rows, $type),
+        ];
+    }
+
+    /** عملة الصندوق/البنك المرتبط بحساب الدفع (0 إن لم يكن مرتبطاً) */
+    private static function resolveAccountCoinId(int $accountID): int
+    {
+        if ($accountID <= 0) {
+            return 0;
+        }
+
+        $coinID = Box::query()->where('accountID', $accountID)->value('coinsID');
+
+        if ((int) $coinID > 0) {
+            return (int) $coinID;
+        }
+
+        return (int) Bank::query()->where('accountID', $accountID)->value('coinsID');
     }
 
     private static function getPickerEntities(string $type, array $accountIDs)
@@ -878,9 +899,32 @@ class PaymentVoucherService
         $paymentAccountID = (int) ($data['paymentAccountID'] ?? 0);
         $amount           = (float) ($data['amount'] ?? 0);
         $exchangeRate     = (float) ($data['exchangeRate'] ?? 1);
+        $coinsID          = (int) ($data['coinsID'] ?? 0);
 
         if ($paymentAccountID <= 0 || $amount <= 0) {
             return null;
+        }
+
+        if (! is_finite($exchangeRate) || $exchangeRate <= 0) {
+            return 'سعر الصرف يجب أن يكون أكبر من صفر.';
+        }
+
+        $coin = $coinsID > 0 ? Coin::query()->find($coinsID) : null;
+
+        if ($coinsID > 0 && ! $coin) {
+            return 'العملة المحددة غير موجودة.';
+        }
+
+        if ($coin && (int) $coin->coinsSystem === 1 && abs($exchangeRate - 1.0) > 0.000001) {
+            return 'سعر صرف العملة الأساسية يجب أن يساوي 1.';
+        }
+
+        /* عملة السند يجب أن تطابق عملة الصندوق/البنك المختار،
+           وإلا يُقارن رصيد بعملة مع مبلغ بعملة أخرى. */
+        $accountCoinID = self::resolveAccountCoinId($paymentAccountID);
+
+        if ($accountCoinID > 0 && $coinsID > 0 && $accountCoinID !== $coinsID) {
+            return 'عملة السند يجب أن تطابق عملة حساب الدفع (الصندوق/البنك).';
         }
 
         $localAmount = self::calculateLocalAmount($amount, $exchangeRate);

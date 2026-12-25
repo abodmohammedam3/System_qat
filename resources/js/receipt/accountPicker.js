@@ -575,6 +575,15 @@ window.AccountPicker = {
 
                 balance: row.balance,
 
+                base_balance:
+                    row.base_balance !== undefined &&
+                    row.base_balance !== null
+                        ? row.base_balance
+                        : row.balance,
+
+                balance_currency:
+                    row.balance_currency || null,
+
                 nature:
                     row.nature !== undefined &&
                     row.nature !== null
