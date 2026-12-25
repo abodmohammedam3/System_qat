@@ -397,6 +397,27 @@ switch ($cmd) {
             exit(24);
         }
 
+    case 'drop-db-confirm':
+        $confirm = $argv[3] ?? '';
+        if ($confirm !== 'CONFIRM_DROP') {
+            fwrite(STDERR, "Refusing to drop database without CONFIRM_DROP argument.\n");
+            exit(26);
+        }
+        $cfg = getDbConfig($projectDir);
+        if ($cfg['database'] === '' || !preg_match('/^[a-zA-Z0-9_]+$/', $cfg['database'])) {
+            fwrite(STDERR, "Invalid or empty DB_DATABASE in .env.\n");
+            exit(23);
+        }
+        try {
+            $pdo = createPdo($cfg, false);
+            $pdo->exec('DROP DATABASE IF EXISTS `' . $cfg['database'] . '`');
+            echo 'DB_DROPPED=' . $cfg['database'] . "\n";
+            exit(0);
+        } catch (Throwable $e) {
+            fwrite(STDERR, 'Failed to drop database: ' . $e->getMessage() . "\n");
+            exit(27);
+        }
+
     case 'drop-db-named':
         $name = $argv[3] ?? '';
         if ($name === '' || !preg_match('/^sq_restore_test_[a-zA-Z0-9_]+$/', $name)) {

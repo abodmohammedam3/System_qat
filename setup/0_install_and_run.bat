@@ -3,10 +3,12 @@ setlocal EnableExtensions EnableDelayedExpansion
 chcp 65001 >nul
 title System_qat - One-Click Installer
 
-set "TOOL_VERSION=3.1.0"
+set "TOOL_VERSION=3.2.0"
 set "APP_PORT=8000"
 set "SCRIPT_DIR=%~dp0"
 if "%SCRIPT_DIR:~-1%"=="\" set "SCRIPT_DIR=%SCRIPT_DIR:~0,-1%"
+if exist "%SCRIPT_DIR%\..\VERSION" set /p TOOL_VERSION=<"%SCRIPT_DIR%\..\VERSION"
+if exist "%SCRIPT_DIR%\VERSION" set /p TOOL_VERSION=<"%SCRIPT_DIR%\VERSION"
 set "HELPERS_DIR=%SCRIPT_DIR%\helpers"
 set "LOG_FILE=%SCRIPT_DIR%\install_log.txt"
 set "STEP_NAME=Initialization"
@@ -328,12 +330,20 @@ call :Log "[OK] Migrations completed."
 
 set "NEEDS_SEED=0"
 if "%DB_STATE%"=="EMPTY" set "NEEDS_SEED=1"
-for /f "tokens=1,* delims==" %%A in ('""%PHP_EXE%" "%HELPERS_DIR%\db_helper.php" needs-seed "%PROJECT_DIR%" 2^>nul"') do if /i "%%A"=="NEEDS_SEED" set "NEEDS_SEED=%%B"
+set "SEED_CHECK_OUT=%TEMP%\sq_needs_seed.txt"
+"%PHP_EXE%" "%HELPERS_DIR%\db_helper.php" needs-seed "%PROJECT_DIR%" > "%SEED_CHECK_OUT%" 2>> "%LOG_FILE%"
+set "RC=!errorlevel!"
+if !RC! equ 0 (
+    for /f "usebackq tokens=1,* delims==" %%A in ("%SEED_CHECK_OUT%") do if /i "%%A"=="NEEDS_SEED" set "NEEDS_SEED=%%B"
+) else (
+    call :Log "[WARNING] needs-seed check returned code !RC!; falling back to NEEDS_SEED=!NEEDS_SEED!."
+)
+if exist "%SEED_CHECK_OUT%" del /q "%SEED_CHECK_OUT%" >nul 2>&1
 
 if "%NEEDS_SEED%"=="1" (
     set "STEP_NAME=Seed Initial Data"
     echo [INFO] Seeding chart of accounts, roles, and screens...
-    echo [INFO] Admin account will be created via browser first-time setup (/setup).
+    echo [INFO] Admin account will be created via browser first-time setup at /setup.
     "%PHP_EXE%" "%PROJECT_DIR%\artisan" db:seed --force >> "%LOG_FILE%" 2>&1
     set "RC=!errorlevel!"
     if !RC! neq 0 (
@@ -385,9 +395,9 @@ if !RC! neq 0 (
     call :FailStep "%STEP_NAME%" "Cannot write storage\app\runtime. Check folder permissions." !RC!
     exit /b 1
 )
-set "APP_VERSION=3.1.0"
+set "APP_VERSION=%TOOL_VERSION%"
 if exist "%SRC_PROJECT%\VERSION" set /p APP_VERSION=<"%SRC_PROJECT%\VERSION"
-if "%APP_VERSION%"=="" set "APP_VERSION=3.1.0"
+if "%APP_VERSION%"=="" set "APP_VERSION=%TOOL_VERSION%"
 powershell -NoProfile -ExecutionPolicy Bypass -File "%HELPERS_DIR%\install_helper.ps1" -Action write-version -ProjectDir "%PROJECT_DIR%" -Version "%APP_VERSION%" -Build "1" -SourceRef "one-click-installer" >> "%LOG_FILE%" 2>&1
 
 :: --- 16. Desktop shortcut ---

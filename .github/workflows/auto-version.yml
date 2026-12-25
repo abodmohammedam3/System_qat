@@ -1,0 +1,69 @@
+name: Auto Version Bump
+
+on:
+  push:
+    branches:
+      - update
+
+permissions:
+  contents: write
+
+jobs:
+  bump-version:
+    runs-on: ubuntu-latest
+    if: "!contains(github.event.head_commit.message, '[skip ci]')"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: Auto-bump patch version if not already bumped
+        run: |
+          set -euo pipefail
+          CUR_VER="$(tr -d ' \r\n' < VERSION)"
+          if [ -z "$CUR_VER" ]; then
+            echo "VERSION file is empty"
+            exit 1
+          fi
+
+          PREV_VER=""
+          if git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
+            PREV_VER="$(git show HEAD~1:VERSION 2>/dev/null | tr -d ' \r\n' || true)"
+          fi
+
+          if [ -n "$PREV_VER" ] && [ "$CUR_VER" != "$PREV_VER" ]; then
+            echo "VERSION already changed ($PREV_VER -> $CUR_VER). Syncing release_config.ini only."
+            NEW_VER="$CUR_VER"
+          else
+            IFS='.' read -r MAJOR MINOR PATCH <<< "$CUR_VER"
+            PATCH=$((PATCH + 1))
+            NEW_VER="${MAJOR}.${MINOR}.${PATCH}"
+            printf "%s\n" "$NEW_VER" > VERSION
+            echo "Bumped VERSION: $CUR_VER -> $NEW_VER"
+          fi
+
+          CFG="setup/release_config.ini"
+          if [ -f "$CFG" ]; then
+            CUR_BUILD="$(grep -E '^Build=' "$CFG" | head -n1 | cut -d= -f2 | tr -d ' \r\n' || true)"
+            if [[ "$CUR_BUILD" =~ ^[0-9]+$ ]]; then
+              NEW_BUILD=$((CUR_BUILD + 1))
+            else
+              NEW_BUILD=1
+            fi
+            sed -i -E "s/^Version=.*/Version=${NEW_VER}/" "$CFG"
+            sed -i -E "s/^Build=.*/Build=${NEW_BUILD}/" "$CFG"
+            echo "Synced $CFG -> Version=${NEW_VER}, Build=${NEW_BUILD}"
+          fi
+
+          if git diff --quiet VERSION "$CFG" 2>/dev/null; then
+            echo "No version changes to commit."
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add VERSION "$CFG"
+          git commit -m "chore(release): auto-bump version to ${NEW_VER} [skip ci]"
+          git push
+

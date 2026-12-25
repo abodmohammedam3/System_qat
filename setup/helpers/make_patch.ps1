@@ -27,6 +27,8 @@ param(
     [string]$Version = "",
     [string]$MinVersion = "",
     [string]$Build = "",
+    [ValidateSet("none", "patch", "minor", "major")]
+    [string]$Bump = "patch",
     [string]$PrivateKeyPath = "",
     [switch]$NoExplorer,
     [switch]$RunBuild
@@ -45,8 +47,9 @@ New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 $releaseCfgPath = Join-Path $ProjectDir "setup\release_config.ini"
 if (-not (Test-Path -LiteralPath $releaseCfgPath)) { $releaseCfgPath = Join-Path $setupDir "release_config.ini" }
 $releaseCfg = Read-IniFile -Path $releaseCfgPath
+$vFile = Join-Path $ProjectDir "VERSION"
+$explicitVersion = [bool]$Version
 if (-not $Version) {
-    $vFile = Join-Path $ProjectDir "VERSION"
     if (Test-Path -LiteralPath $vFile) { $Version = (Get-Content -LiteralPath $vFile -Raw).Trim() }
 }
 if (-not $Version -and $releaseCfg.ContainsKey("Version")) { $Version = $releaseCfg["Version"] }
@@ -61,6 +64,11 @@ if (-not (Test-SemVer -Version $Version)) {
 if (-not (Test-SemVer -Version $MinVersion)) {
     Write-Output "[FAILED] MinVersion is invalid: $MinVersion"
     exit 2
+}
+
+$shouldAutoBump = (-not $explicitVersion -and $Bump -ne "none")
+if ($shouldAutoBump) {
+    Write-Output "[INFO] Auto-bump enabled ($Bump) - current version: $Version"
 }
 
 Write-Output "============================================================"
@@ -195,6 +203,36 @@ if ($frontendChanged) {
 if ($fileEntries.Count -eq 0 -and $deleted.Count -eq 0) {
     Write-Output "[STOP] Nothing to package. No change found against $Base."
     exit 3
+}
+
+# Bump version ONLY after confirming there are real changes to package.
+if ($shouldAutoBump) {
+    $vParts = $Version.Split(".") | ForEach-Object { [int]$_ }
+    if ($Bump -eq "major") { $vParts[0]++; $vParts[1] = 0; $vParts[2] = 0 }
+    elseif ($Bump -eq "minor") { $vParts[1]++; $vParts[2] = 0 }
+    else { $vParts[2]++ }
+    $oldVersion = $Version
+    $Version = "$($vParts[0]).$($vParts[1]).$($vParts[2])"
+    $buildNum = 1
+    if ($Build -match '^\d+$') { $buildNum = ([int]$Build) + 1 }
+    $Build = [string]$buildNum
+
+    Write-Utf8NoBom -Path $vFile -Content ($Version + "`n")
+    if (Test-Path -LiteralPath $releaseCfgPath) {
+        $rcText = Get-Content -LiteralPath $releaseCfgPath -Raw
+        if ($rcText -match '(?m)^Version=.*$') {
+            $rcText = [regex]::Replace($rcText, '(?m)^Version=.*$', "Version=$Version")
+        } else {
+            $rcText = $rcText.TrimEnd() + "`r`nVersion=$Version`r`n"
+        }
+        if ($rcText -match '(?m)^Build=.*$') {
+            $rcText = [regex]::Replace($rcText, '(?m)^Build=.*$', "Build=$Build")
+        } else {
+            $rcText = $rcText.TrimEnd() + "`r`nBuild=$Build`r`n"
+        }
+        Write-Utf8NoBom -Path $releaseCfgPath -Content $rcText
+    }
+    Write-Output "[AUTO-VERSION] Bumped $oldVersion -> $Version (build $Build) in VERSION and setup\release_config.ini"
 }
 if ($skipped.Count -gt 0) {
     foreach ($s in $skipped) { Write-Output "[SKIP] $s" }

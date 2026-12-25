@@ -3,7 +3,9 @@ setlocal EnableExtensions EnableDelayedExpansion
 chcp 65001 >nul
 title System_qat - Smart Setup ^& Launcher
 
-set "TOOL_VERSION=3.1.0"
+set "TOOL_VERSION=3.2.0"
+if exist "%~dp0..\VERSION" set /p TOOL_VERSION=<"%~dp0..\VERSION"
+if exist "%~dp0VERSION" set /p TOOL_VERSION=<"%~dp0VERSION"
 set "APP_PORT=8000"
 set "SCRIPT_DIR=%~dp0"
 if "%SCRIPT_DIR:~-1%"=="\" set "SCRIPT_DIR=%SCRIPT_DIR:~0,-1%"
