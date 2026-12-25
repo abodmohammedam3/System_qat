@@ -16,6 +16,7 @@ document.addEventListener('DOMContentLoaded', () => {
         distCustomers:          (id) => `/operation/purchases/distribution/distribution/${id}/customers`,
         distCustomerDetails:    (id, cid) => `/operation/purchases/distribution/distribution/${id}/customer/${cid}/details`,
         issueInvoice:           '/operation/purchases/distribution/issue-invoice',
+        issueBulkInvoices:      '/operation/purchases/distribution/issue-bulk-invoices',
     };
     const csrf = document.querySelector('meta[name="csrf-token"]')?.content || '';
 
@@ -25,6 +26,9 @@ document.addEventListener('DOMContentLoaded', () => {
         details:          [],
         paymentMethod:    2,   // نقدي افتراضيًا
         paymentAccountId: null,
+        bulkCustomers:    [],
+        bulkResults:      {},
+        bulkBusy:         false,
     };
 
     const $          = (id) => document.getElementById(id);
@@ -271,6 +275,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
         resetCustomerSection();
         if ($('btnPickCustomer')) $('btnPickCustomer').disabled = false;
+        if ($('btnBulkIssue')) $('btnBulkIssue').disabled = false;
 
         if ($('selectedDistributionLabel')) {
             $('selectedDistributionLabel').innerHTML = `
@@ -591,6 +596,7 @@ document.addEventListener('DOMContentLoaded', () => {
         resetCustomerSection();
         updatePaymentAccountVisibility();
         if ($('btnPickCustomer')) $('btnPickCustomer').disabled = true;
+        if ($('btnBulkIssue')) $('btnBulkIssue').disabled = true;
 
         toastInfo('تم إلغاء العملية.');
     });
@@ -713,6 +719,235 @@ document.addEventListener('DOMContentLoaded', () => {
         } catch (e) {
             toastError('فشل إصدار الفاتورة: ' + e.message);
             updateSummaryAndIssueButton();
+        }
+    }
+
+    // ============================================================
+    // 7. الإصدار الجماعي: فاتورة مستقلة لكل عميل محدد
+    // ============================================================
+    let bulkModalInstance = null;
+
+    $('btnBulkIssue')?.addEventListener('click', openBulkModal);
+
+    function closeBulkModal() {
+        const modalEl = $('bulkIssueModal');
+        if (bulkModalInstance) bulkModalInstance.hide();
+        else if (modalEl) {
+            modalEl.style.display = 'none';
+            modalEl.classList.remove('show');
+            document.body.classList.remove('modal-open');
+            document.querySelectorAll('.modal-backdrop').forEach(el => el.remove());
+        }
+    }
+
+    document.querySelectorAll('#bulkIssueModal [data-bs-dismiss="modal"]').forEach(btn =>
+        btn.addEventListener('click', closeBulkModal));
+
+    async function openBulkModal() {
+        if (!state.distribution) {
+            toastError('اختر توزيعًا أولًا.');
+            return;
+        }
+        const modalEl = $('bulkIssueModal');
+        if (!modalEl) { toastError('مودال الإصدار الجماعي غير محمّل.'); return; }
+
+        state.bulkResults = {};
+
+        if ($('bulkIssueDistLabel')) {
+            $('bulkIssueDistLabel').textContent = `التوزيع: ${state.distribution.code} — ${state.distribution.date || ''}`;
+        }
+        if ($('bulkCheckAll')) $('bulkCheckAll').checked = true;
+        if ($('bulkCustomersTbody')) {
+            $('bulkCustomersTbody').innerHTML = `
+                <tr><td colspan="5" class="text-center text-muted py-4">
+                    <span class="spinner-border spinner-border-sm me-1"></span> جارٍ التحميل...
+                </td></tr>`;
+        }
+        updateBulkSelection();
+
+        const Modal = await ensureBootstrap();
+        if (Modal) {
+            if (!bulkModalInstance) bulkModalInstance = new Modal(modalEl);
+            bulkModalInstance.show();
+        } else {
+            modalEl.style.display = 'block';
+            modalEl.classList.add('show');
+            document.body.classList.add('modal-open');
+        }
+
+        try {
+            const res = await api(ROUTES.distCustomers(state.distribution.id));
+            state.bulkCustomers = Array.isArray(res?.data) ? res.data : [];
+            renderBulkCustomers();
+        } catch (e) {
+            state.bulkCustomers = [];
+            if ($('bulkCustomersTbody')) {
+                $('bulkCustomersTbody').innerHTML = `
+                    <tr><td colspan="5" class="text-center text-danger py-4">
+                        فشل التحميل: ${escapeHtml(e.message)}
+                    </td></tr>`;
+            }
+            updateBulkSelection();
+        }
+    }
+
+    function renderBulkCustomers() {
+        const tbody = $('bulkCustomersTbody');
+        if (!tbody) return;
+        tbody.innerHTML = '';
+
+        if (!state.bulkCustomers.length) {
+            tbody.innerHTML = `
+                <tr><td colspan="5" class="text-center text-muted py-4">
+                    لا يوجد عملاء بانتظار الفوترة في هذا التوزيع.
+                </td></tr>`;
+            updateBulkSelection();
+            return;
+        }
+
+        state.bulkCustomers.forEach(c => {
+            const cid = parseInt(c.customer_id, 10);
+            const result = state.bulkResults[cid];
+            const done = !!result?.success;
+
+            const tr = document.createElement('tr');
+            tr.innerHTML = `
+                <td class="text-center">
+                    <input type="checkbox" class="form-check-input bulk-cust-check" data-id="${cid}" ${done ? 'disabled' : 'checked'}>
+                </td>
+                <td>
+                    <div class="fw-semibold small">
+                        ${escapeHtml(c.customer_name)}
+                        ${c.customer_code ? `<span class="text-muted">(${escapeHtml(c.customer_code)})</span>` : ''}
+                    </div>
+                    ${c.customer_phone ? `<div class="text-muted small">${escapeHtml(c.customer_phone)}</div>` : ''}
+                </td>
+                <td class="text-center">${c.details_count ?? 0}</td>
+                <td class="text-end text-success fw-semibold" dir="ltr">${fmt(c.total_sale)}</td>
+                <td class="text-center small" data-result-cell="${cid}">${result ? bulkResultHtml(result) : '—'}</td>
+            `;
+            tbody.appendChild(tr);
+        });
+
+        tbody.querySelectorAll('.bulk-cust-check').forEach(cb =>
+            cb.addEventListener('change', updateBulkSelection));
+
+        updateBulkSelection();
+    }
+
+    function bulkResultHtml(r) {
+        if (r.success) {
+            return `<span class="badge bg-success-subtle text-success">${escapeHtml(r.invoice_number || 'تم')}</span>`;
+        }
+        return `
+            <span class="badge bg-danger-subtle text-danger">فشل</span>
+            <div class="text-danger" style="font-size:0.68rem;">${escapeHtml(r.message || '')}</div>
+        `;
+    }
+
+    function renderBulkResults() {
+        Object.values(state.bulkResults).forEach(r => {
+            const cid = parseInt(r.customer_id, 10);
+            const cell = document.querySelector(`#bulkCustomersTbody [data-result-cell="${cid}"]`);
+            if (cell) cell.innerHTML = bulkResultHtml(r);
+
+            if (r.success) {
+                const cb = document.querySelector(`#bulkCustomersTbody .bulk-cust-check[data-id="${cid}"]`);
+                if (cb) {
+                    cb.checked = false;
+                    cb.disabled = true;
+                }
+            }
+        });
+        updateBulkSelection();
+    }
+
+    function updateBulkSelection() {
+        const boxes = Array.from(document.querySelectorAll('#bulkCustomersTbody .bulk-cust-check:not(:disabled)'));
+        const checked = boxes.filter(cb => cb.checked).length;
+
+        if ($('bulkSelectedCount')) $('bulkSelectedCount').textContent = checked;
+
+        const checkAll = $('bulkCheckAll');
+        if (checkAll) {
+            checkAll.checked = boxes.length > 0 && checked === boxes.length;
+            checkAll.indeterminate = checked > 0 && checked < boxes.length;
+            checkAll.disabled = boxes.length === 0;
+        }
+
+        if ($('btnConfirmBulkIssue')) $('btnConfirmBulkIssue').disabled = checked === 0 || state.bulkBusy;
+    }
+
+    $('bulkCheckAll')?.addEventListener('change', (e) => {
+        const checked = e.target.checked;
+        document.querySelectorAll('#bulkCustomersTbody .bulk-cust-check:not(:disabled)').forEach(cb => {
+            cb.checked = checked;
+        });
+        updateBulkSelection();
+    });
+
+    $('btnConfirmBulkIssue')?.addEventListener('click', confirmBulkIssue);
+
+    async function confirmBulkIssue() {
+        if (state.bulkBusy) return;
+        if (!state.distribution) { toastError('اختر توزيعًا أولًا.'); return; }
+
+        const ids = Array.from(document.querySelectorAll('#bulkCustomersTbody .bulk-cust-check:checked:not(:disabled)'))
+            .map(cb => parseInt(cb.dataset.id, 10))
+            .filter(Boolean);
+
+        if (!ids.length) {
+            toastError('حدد عميلًا واحدًا على الأقل.');
+            return;
+        }
+
+        if (state.paymentMethod !== 1 && !state.paymentAccountId) {
+            toastError('اختر حساب الدفع أولًا (نقدي/بنك / محفظة / صراف).');
+            return;
+        }
+
+        const ok = await confirmDialog(
+            `سيتم إصدار فاتورة بيع مستقلة لكل عميل من ${ids.length} عميل في التوزيع «${state.distribution.code}». متابعة؟`,
+            { title: 'إصدار جماعي للفواتير', okText: 'إصدار', cancelText: 'إلغاء' }
+        );
+        if (!ok) return;
+
+        state.bulkBusy = true;
+        state.bulkResults = {};
+        $('bulkIssueProgress')?.classList.remove('d-none');
+        updateBulkSelection();
+
+        try {
+            const res = await api(ROUTES.issueBulkInvoices, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    distribution_ids:   [state.distribution.id],
+                    customer_ids:       ids,
+                    payment_method:     state.paymentMethod,
+                    payment_account_id: state.paymentMethod === 1 ? null : state.paymentAccountId,
+                }),
+            });
+
+            (res.results || []).forEach(r => {
+                state.bulkResults[parseInt(r.customer_id, 10)] = r;
+            });
+            renderBulkResults();
+
+            const s = res.summary || { issued: 0, failed: 0 };
+            if (s.failed > 0) toastWarning(res.message || `تم إصدار ${s.issued} فاتورة وفشل ${s.failed}.`);
+            else toastSuccess(res.message || `تم إصدار ${s.issued} فاتورة بنجاح.`);
+
+            // مسح العميل الفردي المختار لأن صفوفه قد تغيّرت بالفوترة
+            state.customer = null;
+            state.details  = [];
+            resetCustomerSection();
+        } catch (e) {
+            toastError('فشل الإصدار الجماعي: ' + e.message);
+        } finally {
+            state.bulkBusy = false;
+            $('bulkIssueProgress')?.classList.add('d-none');
+            updateBulkSelection();
         }
     }
 

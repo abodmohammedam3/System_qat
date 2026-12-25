@@ -16,6 +16,7 @@ use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Validation\ValidationException;
 
 /**
@@ -242,6 +243,127 @@ class DistributionService
         } finally {
             $lock->release();
         }
+    }
+
+    // =========================================================
+    // الإصدار الجماعي: فاتورة مستقلة لكل عميل من التوزيعات المحددة
+    // =========================================================
+
+    /**
+     * يصدر فاتورة بيع مستقلة لكل عميل عبر issueInvoice()، ويعزل فشل كل
+     * عميل عن الباقين حتى لا يوقف عميل مشكل بقية العملاء.
+     *
+     * @return array<int, array{customer_id:int, customer_name:string, success:bool, sales_invoice_id:?int, invoice_number:?string, total:?float, message:string}>
+     */
+    public function issueBulkInvoices(array $distributionIds, array $customerIds, array $options = []): array
+    {
+        $distributionIds = array_values(array_unique(array_filter(array_map('intval', $distributionIds))));
+        $customerIds = array_values(array_unique(array_filter(array_map('intval', $customerIds))));
+
+        if (empty($distributionIds)) {
+            throw ValidationException::withMessages([
+                'distribution_ids' => 'يرجى تحديد توزيع واحد على الأقل.',
+            ]);
+        }
+
+        if (empty($customerIds)) {
+            throw ValidationException::withMessages([
+                'customer_ids' => 'يرجى تحديد عميل واحد على الأقل.',
+            ]);
+        }
+
+        // تحقق عام من حساب الدفع قبل البدء حتى لا يفشل كل العملاء بنفس السبب
+        $paymentMethod = (int) ($options['payment_method'] ?? SalesInvoice::PAYMENT_CREDIT);
+        $paymentAccountId = ! empty($options['payment_account_id']) ? (int) $options['payment_account_id'] : null;
+
+        if ($paymentMethod !== SalesInvoice::PAYMENT_CREDIT) {
+            if (empty($paymentAccountId)) {
+                throw ValidationException::withMessages([
+                    'payment_account_id' => 'حساب الدفع مطلوب لهذه الطريقة (نقدي / بنك).',
+                ]);
+            }
+            if (! CharAccount::find($paymentAccountId)) {
+                throw ValidationException::withMessages([
+                    'payment_account_id' => 'حساب الدفع المحدد غير موجود.',
+                ]);
+            }
+        }
+
+        $customers = Customer::query()
+            ->whereIn('CustomersID', $customerIds)
+            ->get()
+            ->keyBy('CustomersID');
+
+        $results = [];
+
+        foreach ($customerIds as $cid) {
+            $customer = $customers->get($cid);
+
+            if (! $customer) {
+                $results[] = [
+                    'customer_id'      => $cid,
+                    'customer_name'    => '#' . $cid,
+                    'success'          => false,
+                    'sales_invoice_id' => null,
+                    'invoice_number'   => null,
+                    'total'            => null,
+                    'message'          => 'العميل غير موجود.',
+                ];
+                continue;
+            }
+
+            try {
+                $invoice = $this->issueInvoice($cid, $distributionIds, $options);
+
+                $results[] = [
+                    'customer_id'      => $cid,
+                    'customer_name'    => $customer->CustomersName2,
+                    'success'          => true,
+                    'sales_invoice_id' => (int) $invoice->sales_invoice_id,
+                    'invoice_number'   => $invoice->invoice_number,
+                    'total'            => (float) $invoice->total_in_invoice_currency,
+                    'message'          => 'تم إصدار الفاتورة ' . $invoice->invoice_number,
+                ];
+            } catch (ValidationException $e) {
+                $results[] = [
+                    'customer_id'      => $cid,
+                    'customer_name'    => $customer->CustomersName2,
+                    'success'          => false,
+                    'sales_invoice_id' => null,
+                    'invoice_number'   => null,
+                    'total'            => null,
+                    'message'          => collect($e->errors())->flatten()->first() ?: 'بيانات غير صحيحة',
+                ];
+            } catch (\RuntimeException $e) {
+                $results[] = [
+                    'customer_id'      => $cid,
+                    'customer_name'    => $customer->CustomersName2,
+                    'success'          => false,
+                    'sales_invoice_id' => null,
+                    'invoice_number'   => null,
+                    'total'            => null,
+                    'message'          => $e->getMessage(),
+                ];
+            } catch (\Throwable $e) {
+                Log::error('issueBulkInvoices customer failed', [
+                    'customer_id'      => $cid,
+                    'distribution_ids' => $distributionIds,
+                    'message'          => $e->getMessage(),
+                ]);
+
+                $results[] = [
+                    'customer_id'      => $cid,
+                    'customer_name'    => $customer->CustomersName2,
+                    'success'          => false,
+                    'sales_invoice_id' => null,
+                    'invoice_number'   => null,
+                    'total'            => null,
+                    'message'          => 'فشل إصدار الفاتورة: ' . $e->getMessage(),
+                ];
+            }
+        }
+
+        return $results;
     }
 
     /**

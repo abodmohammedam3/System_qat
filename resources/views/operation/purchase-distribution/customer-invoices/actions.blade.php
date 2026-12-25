@@ -47,10 +47,15 @@
             </div>
         </div>
 
-        <div class="d-flex justify-content-between align-items-center gap-2">
-            <button type="button" class="btn btn-outline-danger btn-sm" id="btnCancel">
-                <i class="bi bi-x-lg me-1"></i> إلغاء العملية
-            </button>
+        <div class="d-flex justify-content-between align-items-center gap-2 flex-wrap">
+            <div class="d-flex gap-2">
+                <button type="button" class="btn btn-outline-danger btn-sm" id="btnCancel">
+                    <i class="bi bi-x-lg me-1"></i> إلغاء العملية
+                </button>
+                <button type="button" class="btn btn-outline-success btn-sm" id="btnBulkIssue" disabled>
+                    <i class="bi bi-collection me-1"></i> إصدار جماعي للعملاء
+                </button>
+            </div>
             <button type="button" class="btn btn-success px-4" id="btnIssue" disabled>
                 <i class="bi bi-receipt me-1"></i> إصدار الفاتورة
             </button>

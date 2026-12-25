@@ -1186,6 +1186,7 @@ Route::prefix('operation/purchases/distribution')
         Route::post('/save',             [PurchaseDistributionController::class, 'save'])->name('save');
         Route::get('/list/all',          [PurchaseDistributionController::class, 'list'])->name('list');
         Route::post('/issue-invoice',    [PurchaseDistributionController::class, 'issueInvoice'])->name('issue-invoice');
+        Route::post('/issue-bulk-invoices', [PurchaseDistributionController::class, 'issueBulkInvoices'])->name('issue-bulk-invoices');
         Route::get('/invoices-search',   [PurchaseDistributionController::class, 'searchInvoices'])->name('invoices-search');
         Route::get('/invoice-summary',   [PurchaseDistributionController::class, 'invoiceSummary'])->name('invoice-summary');
         Route::get('/stats',             [PurchaseDistributionController::class, 'stats'])->name('stats');

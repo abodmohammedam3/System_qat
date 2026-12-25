@@ -16,7 +16,8 @@
 
 {{-- مودالات إصدار الفواتير --}}
 @include('operation.purchase-distribution.customer-invoices.distribution-picker-modal')
-@include('operation.purchase-distribution.customer-invoices.customer-picker-modal')
+    @include('operation.purchase-distribution.customer-invoices.customer-picker-modal')
+    @include('operation.purchase-distribution.customer-invoices.bulk-issue-modal')
 @endsection
 
 @push('scripts')

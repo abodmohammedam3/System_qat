@@ -1719,6 +1719,76 @@ class PurchaseDistributionController extends Controller
     }
 
     // ============================================================
+    // إصدار جماعي: فاتورة مستقلة لكل عميل محدد من التوزيع
+    // ============================================================
+    public function issueBulkInvoices(Request $request)
+    {
+        $validated = $request->validate([
+            'distribution_ids'   => ['required', 'array', 'min:1'],
+            'distribution_ids.*' => ['integer', 'exists:distributions,id'],
+            'customer_ids'       => ['required', 'array', 'min:1'],
+            'customer_ids.*'     => ['integer', 'exists:customers,CustomersID'],
+            'payment_method'     => ['required', 'integer', 'in:1,2,3'],
+            'payment_account_id' => ['nullable', 'integer'],
+            'statement'          => ['nullable', 'string', 'max:500'],
+            'reference'          => ['nullable', 'string', 'max:100'],
+            'invoice_date'       => ['nullable', 'date_format:Y-m-d'],
+        ]);
+
+        try {
+            $results = app(\App\Services\Purchases\DistributionService::class)->issueBulkInvoices(
+                $validated['distribution_ids'],
+                $validated['customer_ids'],
+                [
+                    'payment_method'     => (int) $validated['payment_method'],
+                    'payment_account_id' => $validated['payment_account_id'] ?? null,
+                    'statement'          => $validated['statement'] ?? null,
+                    'reference'          => $validated['reference'] ?? null,
+                    'invoice_date'       => $validated['invoice_date'] ?? null,
+                ]
+            );
+
+            $issued = collect($results)->where('success', true)->count();
+            $failed = count($results) - $issued;
+
+            $message = $failed === 0
+                ? "تم إصدار {$issued} فاتورة بنجاح."
+                : "تم إصدار {$issued} فاتورة، وفشل {$failed}.";
+
+            return response()->json([
+                'success' => true,
+                'message' => $message,
+                'results' => $results,
+                'summary' => [
+                    'total'  => count($results),
+                    'issued' => $issued,
+                    'failed' => $failed,
+                ],
+            ]);
+        } catch (ValidationException $e) {
+            $errors = $e->errors();
+
+            return response()->json([
+                'success' => false,
+                'message' => collect($errors)->flatten()->first() ?: 'بيانات غير صحيحة',
+                'errors'  => $errors,
+            ], 422);
+        } catch (\Throwable $e) {
+            Log::error('issueBulkInvoices failed', [
+                'message'          => $e->getMessage(),
+                'distribution_ids' => $validated['distribution_ids'],
+                'customer_ids'     => $validated['customer_ids'],
+                'user_id'          => Auth::id(),
+            ]);
+
+            return response()->json([
+                'success' => false,
+                'message' => 'فشل الإصدار الجماعي: ' . $e->getMessage(),
+            ], 500);
+        }
+    }
+
+    // ============================================================
     // تحديث بيانات عميل داخل توزيع (كمية، سعر بيع، حذف صفوف)
     // يمنع تعديل أو حذف الصفوف المفوترة
     // ============================================================
