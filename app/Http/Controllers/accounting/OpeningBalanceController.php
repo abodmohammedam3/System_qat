@@ -835,12 +835,18 @@ class OpeningBalanceController extends Controller
                 ]);
 
                 if ($balance->entryID) {
-                    JournalEntryService::updateEntry($balance->entryID, [
+                    $updated = JournalEntryService::updateEntry($balance->entryID, [
                         'docType'     => 'قيد افتتاحي',
                         'entryDate'   => $balance->opeData ?? now(),
                         'description' => 'الأرصدة الافتتاحية - ' . ($balance->account->accName ?? ''),
                         'lines'       => $this->buildEntryLines($balance),
                     ]);
+
+                    if (! $updated) {
+                        throw new \RuntimeException(
+                            'فشل تحديث القيد المحاسبي للرصيد الافتتاحي رقم ' . $balance->openingBalancesID
+                        );
+                    }
                 } else {
                     $entryID = $this->createEntryForBalance($balance);
                     if ($entryID) {
@@ -940,12 +946,9 @@ class OpeningBalanceController extends Controller
 
     private function createEntryForBalance(OpeningBalance $balance): ?int
     {
-        try {
-            $lines = $this->buildEntryLines($balance);
-        } catch (\RuntimeException $e) {
-            Log::warning($e->getMessage());
-            return null;
-        }
+        // فشل بناء السطور (مثل غياب حساب رأس المال) يجب أن يوقف الحفظ
+        // كاملاً، لا أن يُترك رصيد افتتاحي بلا قيد محاسبي.
+        $lines = $this->buildEntryLines($balance);
 
         $rate   = (float) ($balance->opeExchangeRate ?? 1);
         $debit  = (float) $balance->opeDebit;
@@ -959,13 +962,21 @@ class OpeningBalanceController extends Controller
             return null;
         }
 
-        return JournalEntryService::create([
+        $entryID = JournalEntryService::create([
             'docType'     => 'قيد افتتاحي',
             'docNumber'   => 'OB-' . $balance->openingBalancesID,
             'entryDate'   => $balance->opeData ?? now(),
             'description' => 'الأرصدة الافتتاحية - ' . ($balance->account->accName ?? ''),
             'lines'       => $lines,
         ]);
+
+        if (! $entryID) {
+            throw new \RuntimeException(
+                'فشل إنشاء القيد المحاسبي للرصيد الافتتاحي رقم ' . $balance->openingBalancesID
+            );
+        }
+
+        return $entryID;
     }
 
     // ══════════════════════════════════════════════════════════
