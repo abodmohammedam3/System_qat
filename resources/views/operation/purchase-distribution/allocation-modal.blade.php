@@ -78,7 +78,7 @@
                                 <th style="width:92px" class="text-center">الكمية</th>
                                 <th style="width:98px" class="text-center">السعر للوحدة</th>
                                 <th style="width:106px" class="text-center">الإجمالي</th>
-                                <th style="width:68px" class="text-center">الإجراءات</th>
+                                <th style="width:92px" class="text-center">الإجراءات</th>
                             </tr>
                         </thead>
                         <tbody id="allocationTableBody"></tbody>

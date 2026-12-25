@@ -314,7 +314,7 @@ class PurchaseDistributionController extends Controller
             : null;
 
         $invoice = PurchaseInvoice::query()
-            ->with('supplierAccount')
+            ->with(['supplierAccount', 'warehouse:StockID,StockName'])
             ->find($id);
 
         if (! $invoice) {
@@ -454,6 +454,8 @@ class PurchaseDistributionController extends Controller
                 'invoice_number' => $invoice->invoice_number,
                 'invoice_date'   => optional($invoice->invoice_date)->format('Y-m-d'),
                 'supplier'       => $invoice->supplierAccount?->accName ?? '—',
+                'warehouse'      => $invoice->warehouse?->StockName ?? '—',
+                'currency_code'  => $invoice->coin?->coinsCode ?? null,
             ],
             'data' => $rows,
         ]);

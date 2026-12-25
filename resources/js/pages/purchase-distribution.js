@@ -498,6 +498,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 number: inv.invoice_number,
                 date: inv.invoice_date,
                 supplier: inv.supplier,
+                warehouse: inv.warehouse || '',
                 currency_code: inv.currency_code || null,
                 items: res.data || [],
             };
@@ -592,6 +593,8 @@ document.addEventListener('DOMContentLoaded', () => {
         if (state.activeInvoiceId == invoiceId) {
             const remaining = Object.keys(state.invoices);
             state.activeInvoiceId = remaining[0] || null;
+        } else if (state.activeInvoiceId === 'all' && Object.keys(state.invoices).length === 0) {
+            state.activeInvoiceId = null;
         }
 
         renderTabs();
@@ -620,6 +623,27 @@ document.addEventListener('DOMContentLoaded', () => {
                     لم تُضف فواتير بعد — اضغط «إضافة فاتورة» للبدء.
                 </div>`;
             return;
+        }
+
+        if (invoices.length > 1) {
+            const allModeActive = state.activeInvoiceId === 'all';
+            const remainingItemsCount = invoices.reduce((sum, inv) =>
+                sum + (inv.items || []).filter(it => num(it.available) - getAllocatedQty(it.id) > 0.000001).length, 0);
+
+            const allBtn = document.createElement('button');
+            allBtn.type = 'button';
+            allBtn.className = `btn btn-sm ${allModeActive ? 'btn-primary' : 'btn-outline-primary'} d-flex align-items-center gap-2 me-1`;
+            allBtn.innerHTML = `
+                <i class="bi bi-collection"></i>
+                <span class="fw-semibold">كل الأصناف</span>
+                <span class="badge ${allModeActive ? 'bg-white text-primary' : 'bg-light text-dark border'}">${remainingItemsCount}</span>
+            `;
+            allBtn.addEventListener('click', () => {
+                state.activeInvoiceId = 'all';
+                renderTabs();
+                renderItems();
+            });
+            box.appendChild(allBtn);
         }
 
         invoices.forEach(inv => {
@@ -677,26 +701,49 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     });
 
+    // الأصناف المعروضة حاليًا: أصناف الفاتورة النشطة أو كل الأصناف في وضع «كل الأصناف»
+    function getVisibleItems() {
+        if (state.activeInvoiceId === 'all') {
+            const list = [];
+            Object.values(state.invoices).forEach(inv => {
+                (inv.items || []).forEach(item => list.push({ item, inv }));
+            });
+            return list;
+        }
+
+        const inv = state.activeInvoiceId ? state.invoices[state.activeInvoiceId] : null;
+        return (inv?.items || []).map(item => ({ item, inv }));
+    }
+
     function renderItems() {
         const body = $('itemsTableBody');
         if (!body) return;
         body.innerHTML = '';
 
-        const activeInv = state.activeInvoiceId ? state.invoices[state.activeInvoiceId] : null;
+        const allMode = state.activeInvoiceId === 'all';
+        const visible = getVisibleItems();
+        const activeInv = !allMode && state.activeInvoiceId ? state.invoices[state.activeInvoiceId] : null;
+
+        $('itemsSourceHeader')?.classList.toggle('d-none', !allMode);
 
         if ($('activeInvoiceLabel')) {
-            $('activeInvoiceLabel').textContent = activeInv
-                ? `${activeInv.number} — ${activeInv.supplier}`
-                : '—';
+            if (allMode) {
+                $('activeInvoiceLabel').textContent = `كل الأصناف (${visible.length})`;
+            } else {
+                $('activeInvoiceLabel').textContent = activeInv
+                    ? `${activeInv.number} — ${activeInv.supplier}`
+                    : '—';
+            }
         }
 
-        if (!activeInv || !activeInv.items.length) {
-            $('itemsEmpty')?.classList.remove('d-none');
+        if (!visible.length) {
             if ($('itemsTableWrapper')) $('itemsTableWrapper').style.display = 'none';
             if ($('itemsEmpty')) {
-                $('itemsEmpty').innerHTML = activeInv
-                    ? '<i class="bi bi-inbox fs-3 d-block mb-1 opacity-50"></i><div class="small">لا توجد أصناف في هذه الفاتورة.</div>'
-                    : '<i class="bi bi-inbox fs-3 d-block mb-1 opacity-50"></i><div class="small">اختر فاتورة أو أضف واحدة.</div>';
+                $('itemsEmpty').classList.remove('d-none');
+                const msg = allMode
+                    ? 'لا توجد أصناف متاحة في الفواتير المختارة.'
+                    : (activeInv ? 'لا توجد أصناف متاحة في هذه الفاتورة.' : 'اختر فاتورة أو أضف واحدة.');
+                $('itemsEmpty').innerHTML = `<i class="bi bi-inbox fs-3 d-block mb-1 opacity-50"></i><div class="small">${msg}</div>`;
             }
             return;
         }
@@ -706,8 +753,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
         const filter = ($('itemsSearch')?.value || '').trim().toLowerCase();
 
-        activeInv.items.forEach((item) => {
-            const searchStr = `${item.item_name} ${item.code} ${item.type_name} ${item.unit_name}`.toLowerCase();
+        visible.forEach(({ item, inv }) => {
+            const searchStr = `${item.item_name} ${item.code} ${item.type_name} ${item.unit_name} ${allMode ? `${inv.number} ${inv.supplier} ${inv.warehouse || ''}` : ''}`.toLowerCase();
             if (filter && !searchStr.includes(filter)) return;
 
             const alloc = getAllocatedQty(item.id);
@@ -725,6 +772,10 @@ document.addEventListener('DOMContentLoaded', () => {
                     </button>
                 </td>
                 <td class="fw-semibold">${escapeHtml(item.item_name)}</td>
+                <td class="${allMode ? '' : 'd-none'}">
+                    <div class="small fw-semibold">${escapeHtml(inv.number || '—')}</div>
+                    <div class="text-muted" style="font-size:0.7rem;">${escapeHtml(inv.supplier || '—')}${inv.warehouse ? ' — ' + escapeHtml(inv.warehouse) : ''}</div>
+                </td>
                 <td>${escapeHtml(item.type_name || '—')}</td>
                 <td>${escapeHtml(item.unit_name || '—')}</td>
                 <td class="small text-muted">${escapeHtml(item.code || '—')}</td>
@@ -989,6 +1040,32 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     }
 
+    // نسخ إعدادات صف (النوع/الوحدة/الوزن/السعر) كصف جديد لنفس العميل بدون الكمية
+    function duplicateRowForItem(itemId, rowId) {
+        const rows = state.rowsByItem[itemId] || [];
+        const source = rows.find(x => x.rowId === rowId);
+        if (!source) return;
+
+        const newRow = {
+            rowId: nextRowId(),
+            customerId: source.customerId,
+            typeId: source.typeId,
+            unitId: source.unitId,
+            unitWeightGrams: source.unitWeightGrams,
+            quantity: '',
+            quantityBase: 0,
+            price: source.price,
+            priceManuallyEdited: source.priceManuallyEdited,
+            isInvoiced: false,
+            savedDetailId: null,
+            invalidConversion: false,
+            _costWarned: false,
+        };
+
+        const idx = rows.indexOf(source);
+        rows.splice(idx + 1, 0, newRow);
+    }
+
     function captureModalFocus() {
         const active = document.activeElement;
         if (!active || !active.closest('#allocationTableBody')) return null;
@@ -1024,7 +1101,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
         const itemId = state.modalItemId;
         const item = findItem(itemId);
-        const inv = state.modalInvoiceId ? state.invoices[state.modalInvoiceId] : null;
+        const inv = findInvoiceOfItem(itemId);
         if (!item || !inv) return;
 
         const alloc = getAllocatedQty(itemId);
@@ -1038,8 +1115,9 @@ document.addEventListener('DOMContentLoaded', () => {
         if ($('allocRemaining')) $('allocRemaining').textContent = fmt(remaining, 3);
         if ($('allocUnitCost')) $('allocUnitCost').textContent = fmt(item.unit_cost);
 
-        const idx = inv.items.findIndex(it => it.id == itemId);
-        const total = inv.items.length;
+        const navList = getVisibleItems();
+        const idx = navList.findIndex(x => String(x.item.id) === String(itemId));
+        const total = navList.length;
         if ($('allocItemCounter')) $('allocItemCounter').textContent = `${idx + 1} من ${total}`;
         if ($('btnPrevItem')) $('btnPrevItem').disabled = idx <= 0;
         if ($('btnNextItem')) $('btnNextItem').disabled = idx >= total - 1;
@@ -1164,6 +1242,10 @@ document.addEventListener('DOMContentLoaded', () => {
                            dir="ltr">
                 </td>
                 <td class="text-center text-nowrap">
+                    <button type="button" tabindex="-1" class="btn btn-sm btn-link text-primary p-0 me-1 alloc-copy-row"
+                            data-row-id="${r.rowId}" title="نسخ إعدادات الصف (بدون الكمية)" aria-label="نسخ إعدادات الصف">
+                        <i class="bi bi-files"></i>
+                    </button>
                     <button type="button" tabindex="-1" class="btn btn-sm btn-link text-success p-0 me-1 alloc-add-row"
                             data-customer="${r.customerId}" title="إضافة صف آخر لنفس العميل" aria-label="إضافة صف آخر لنفس العميل">
                         <i class="bi bi-plus-circle"></i>
@@ -1263,6 +1345,13 @@ document.addEventListener('DOMContentLoaded', () => {
                         target.select();
                     }
                 }
+            });
+        });
+
+        tbody.querySelectorAll('.alloc-copy-row').forEach(btn => {
+            btn.addEventListener('click', () => {
+                duplicateRowForItem(itemId, btn.dataset.rowId);
+                renderAllocationModal();
             });
         });
 
@@ -1581,9 +1670,9 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     function navigateItem(direction) {
-        if (!state.modalInvoiceId) return;
-
         const currentItemId = state.modalItemId;
+        if (!currentItemId) return;
+
         const emptyNames = getEmptyCustomersForItem(currentItemId);
         if (emptyNames.length > 0) {
             const preview = emptyNames.slice(0, 3).join('، ');
@@ -1594,19 +1683,20 @@ document.addEventListener('DOMContentLoaded', () => {
             return;
         }
 
-        const inv = state.invoices[state.modalInvoiceId];
-        if (!inv) return;
-        const idx = inv.items.findIndex(it => it.id == currentItemId);
+        const navList = getVisibleItems();
+        const idx = navList.findIndex(x => String(x.item.id) === String(currentItemId));
         if (idx === -1) return;
         const newIdx = idx + direction;
-        if (newIdx < 0 || newIdx >= inv.items.length) return;
+        if (newIdx < 0 || newIdx >= navList.length) return;
 
-        const nextItem = inv.items[newIdx];
+        const nextEntry = navList[newIdx];
+        const nextItem = nextEntry.item;
         const copiedCount = direction > 0
             ? carryCustomersToTargetItem(currentItemId, nextItem.id)
             : 0;
 
         state.modalItemId = nextItem.id;
+        state.modalInvoiceId = nextEntry.inv.id;
         renderAllocationModal();
         renderItems();
         renderSummary();
@@ -2115,6 +2205,8 @@ document.addEventListener('DOMContentLoaded', () => {
                             number: invRes.invoice.invoice_number,
                             date: invRes.invoice.invoice_date,
                             supplier: invRes.invoice.supplier,
+                            warehouse: invRes.invoice.warehouse || '',
+                            currency_code: invRes.invoice.currency_code || null,
                             items: invRes.data || [],
                         };
                     }

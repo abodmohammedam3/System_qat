@@ -46,6 +46,7 @@
                     <tr class="small text-muted">
                         <th style="width:36px"></th>
                         <th class="fw-semibold">الصنف</th>
+                        <th class="fw-semibold d-none" id="itemsSourceHeader">المصدر (فاتورة / مورد / مستودع)</th>
                         <th class="fw-semibold">النوع</th>
                         <th class="fw-semibold">الوحدة</th>
                         <th class="fw-semibold">الرمز</th>
