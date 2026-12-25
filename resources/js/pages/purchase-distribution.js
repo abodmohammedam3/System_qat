@@ -25,6 +25,8 @@ document.addEventListener('DOMContentLoaded', () => {
     const state = {
         distributionId: null,
         invoices: {},
+        invoiceRows: [],
+        selectedInvoiceIds: new Set(),
         activeInvoiceId: null,
         customerInfo: {},
         rowsByItem: {},
@@ -306,6 +308,7 @@ document.addEventListener('DOMContentLoaded', () => {
             modalEl.classList.add('show');
             document.body.classList.add('modal-open');
         }
+        state.selectedInvoiceIds.clear();
         loadInvoices();
     }
 
@@ -325,14 +328,41 @@ document.addEventListener('DOMContentLoaded', () => {
     document.querySelectorAll('#invoicePickerModal [data-bs-dismiss="modal"]').forEach(btn =>
         btn.addEventListener('click', hideInvoiceModal));
 
-    if ($('invoiceFilterDate')) $('invoiceFilterDate').value = new Date().toISOString().slice(0, 10);
-    $('invoiceFilterDate')?.addEventListener('change', loadInvoices);
+    if ($('invoiceFilterDateFrom')) {
+        $('invoiceFilterDateFrom').value = new Date().toISOString().slice(0, 10);
+    }
+
+    $('invoiceFilterDateFrom')?.addEventListener('change', loadInvoices);
+    $('invoiceFilterDateTo')?.addEventListener('change', loadInvoices);
+    $('invoiceFilterWarehouse')?.addEventListener('change', loadInvoices);
+    $('invoiceFilterStatus')?.addEventListener('change', loadInvoices);
+    $('invoiceFilterNumber')?.addEventListener('input', debounce(loadInvoices, 400));
     $('invoiceFilterSupplier')?.addEventListener('input', debounce(loadInvoices, 400));
     $('invoiceClearBtn')?.addEventListener('click', () => {
-        if ($('invoiceFilterDate')) $('invoiceFilterDate').value = '';
+        if ($('invoiceFilterDateFrom')) $('invoiceFilterDateFrom').value = '';
+        if ($('invoiceFilterDateTo')) $('invoiceFilterDateTo').value = '';
+        if ($('invoiceFilterNumber')) $('invoiceFilterNumber').value = '';
         if ($('invoiceFilterSupplier')) $('invoiceFilterSupplier').value = '';
+        if ($('invoiceFilterWarehouse')) $('invoiceFilterWarehouse').value = '';
+        if ($('invoiceFilterStatus')) $('invoiceFilterStatus').value = 'posted';
         loadInvoices();
     });
+
+    $('invoiceSelectAllBtn')?.addEventListener('click', () => {
+        (state.invoiceRows || []).forEach(inv => {
+            if (inv.eligible && !state.invoices[inv.id]) {
+                state.selectedInvoiceIds.add(Number(inv.id));
+            }
+        });
+        renderInvoiceRows(state.invoiceRows || []);
+    });
+
+    $('invoiceClearSelectionBtn')?.addEventListener('click', () => {
+        state.selectedInvoiceIds.clear();
+        renderInvoiceRows(state.invoiceRows || []);
+    });
+
+    $('invoiceAddSelectedBtn')?.addEventListener('click', addSelectedInvoices);
 
     async function loadInvoices() {
         $('invoiceLoading')?.classList.remove('d-none');
@@ -342,11 +372,24 @@ document.addEventListener('DOMContentLoaded', () => {
         if (wrap) wrap.style.opacity = '0.4';
         try {
             const params = new URLSearchParams({
-                date: $('invoiceFilterDate')?.value || '',
+                date_from: $('invoiceFilterDateFrom')?.value || '',
+                date_to: $('invoiceFilterDateTo')?.value || '',
+                invoice_number: $('invoiceFilterNumber')?.value.trim() || '',
                 supplier: $('invoiceFilterSupplier')?.value.trim() || '',
+                warehouse_id: $('invoiceFilterWarehouse')?.value || '',
+                status: $('invoiceFilterStatus')?.value || 'posted',
             });
             const res = await api(`${ROUTES.invoices}?${params}`);
-            renderInvoiceRows(res.data || []);
+            const rows = res.data || [];
+            state.invoiceRows = rows;
+
+            // إبقاء التحديد على الفواتير الظاهرة فقط
+            const visibleIds = new Set(rows.map(r => Number(r.id)));
+            state.selectedInvoiceIds = new Set(
+                [...state.selectedInvoiceIds].filter(id => visibleIds.has(id))
+            );
+
+            renderInvoiceRows(rows);
         } catch (e) {
             const errEl = $('invoiceError');
             if (errEl) {
@@ -359,50 +402,159 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     }
 
+    function updateInvoiceSelectionSummary() {
+        const rows = (state.invoiceRows || []).filter(
+            inv => state.selectedInvoiceIds.has(Number(inv.id)) && inv.eligible && !state.invoices[inv.id]
+        );
+        const count = rows.length;
+        const lots = rows.reduce((s, r) => s + (parseInt(r.items_count, 10) || 0), 0);
+        const available = rows.reduce((s, r) => s + num(r.available_quantity), 0);
+        const currencies = [...new Set(rows.map(r => r.currency_code).filter(Boolean))];
+
+        const summaryEl = $('invoiceSelectionSummary');
+        if (summaryEl) {
+            summaryEl.textContent = count
+                ? `المختار: ${count} فاتورة — أصناف متاحة: ${lots} — الكمية المتاحة: ${fmt(available, 3)}${currencies.length ? ' — ' + currencies.join('، ') : ''}`
+                : 'لم يتم تحديد أي فاتورة.';
+        }
+
+        const btn = $('invoiceAddSelectedBtn');
+        if (btn) {
+            btn.disabled = count === 0;
+            btn.innerHTML = `<i class="bi bi-plus-circle me-1"></i> إضافة المحدد (${count})`;
+        }
+    }
+
     function renderInvoiceRows(rows) {
         const body = $('invoiceTableBody');
         if (!body) return;
         body.innerHTML = '';
-        if (!rows.length) { $('invoiceEmpty')?.classList.remove('d-none'); return; }
+        if (!rows.length) {
+            $('invoiceEmpty')?.classList.remove('d-none');
+            updateInvoiceSelectionSummary();
+            return;
+        }
         rows.forEach((inv, i) => {
+            const id = Number(inv.id);
             const already = !!state.invoices[inv.id];
+            const eligible = !!inv.eligible && !already;
+            const checked = already || state.selectedInvoiceIds.has(id);
+
             const tr = document.createElement('tr');
-            tr.style.cursor = already ? 'default' : 'pointer';
-            if (already) tr.classList.add('table-secondary');
+            if (checked) tr.classList.add(eligible ? 'table-primary' : 'table-secondary');
+            else if (!inv.eligible) tr.classList.add('table-secondary');
+
+            const statusBadge = already
+                ? '<span class="badge bg-success-subtle text-success">مضافة</span>'
+                : (inv.eligible
+                    ? '<span class="badge bg-success-subtle text-success">مؤهلة</span>'
+                    : `<span class="badge bg-secondary-subtle text-secondary">${escapeHtml(inv.ineligible_reason || 'غير مؤهلة')}</span>`);
+
             tr.innerHTML = `
+                <td class="text-center">
+                    <input type="checkbox" class="form-check-input invoice-pick-cb" data-inv-id="${id}"
+                        ${checked ? 'checked' : ''} ${eligible ? '' : 'disabled'}>
+                </td>
                 <td class="text-muted text-center">${i + 1}</td>
                 <td class="fw-semibold">${escapeHtml(inv.invoice_number ?? inv.id)}</td>
                 <td class="text-muted text-center">${escapeHtml(inv.invoice_date ?? '—')}</td>
                 <td>${escapeHtml(inv.supplier ?? '—')}</td>
-                <td class="text-end fw-semibold" dir="ltr">${fmt(inv.total)}</td>
+                <td class="small text-muted">${escapeHtml(inv.warehouse ?? '—')}</td>
+                <td class="text-center small">${escapeHtml(inv.currency_code || '—')}</td>
+                <td class="text-end" dir="ltr">${fmt(inv.total)}</td>
+                <td class="text-end small ${num(inv.available_quantity) > 0 ? 'text-success' : 'text-danger'}" dir="ltr">
+                    ${fmt(inv.available_quantity, 3)}
+                </td>
+                <td class="text-center">${statusBadge}</td>
             `;
-            if (!already) tr.addEventListener('click', () => selectInvoice(inv));
+
+            const cb = tr.querySelector('.invoice-pick-cb');
+            cb?.addEventListener('change', () => {
+                if (cb.checked) state.selectedInvoiceIds.add(id);
+                else state.selectedInvoiceIds.delete(id);
+                tr.classList.toggle('table-primary', cb.checked);
+                updateInvoiceSelectionSummary();
+            });
+
             body.appendChild(tr);
         });
+
+        updateInvoiceSelectionSummary();
     }
 
-    async function selectInvoice(inv) {
-        if (!inv || state.invoices[inv.id]) return;
-        hideInvoiceModal();
-        toastInfo(`جارٍ تحميل أصناف الفاتورة ${inv.invoice_number}...`);
+    async function loadInvoiceIntoState(inv, { silent = false } = {}) {
+        if (!inv || state.invoices[inv.id]) return true;
         try {
             const url = state.distributionId
                 ? `${ROUTES.items(inv.id)}?exclude_distribution_id=${encodeURIComponent(state.distributionId)}`
                 : ROUTES.items(inv.id);
             const res = await api(url);
-            if (!res.success) { toastError(res.message || 'تعذر التحميل.'); return; }
+            if (!res.success) {
+                if (!silent) toastError(res.message || `تعذر تحميل أصناف الفاتورة ${inv.invoice_number}.`);
+                return false;
+            }
             state.invoices[inv.id] = {
-                id: inv.id, number: inv.invoice_number, date: inv.invoice_date,
-                supplier: inv.supplier, items: res.data || [],
+                id: inv.id,
+                number: inv.invoice_number,
+                date: inv.invoice_date,
+                supplier: inv.supplier,
+                currency_code: inv.currency_code || null,
+                items: res.data || [],
             };
-            state.activeInvoiceId = inv.id;
-            renderTabs();
-            renderItems();
-            renderSummary();
-            toastSuccess(`أُضيفت الفاتورة ${inv.invoice_number}.`);
+            if (state.activeInvoiceId == null) state.activeInvoiceId = inv.id;
+            return true;
         } catch (e) {
-            toastError('فشل: ' + e.message);
+            if (!silent) toastError(`فشل تحميل الفاتورة ${inv.invoice_number}: ${e.message}`);
+            return false;
         }
+    }
+
+    async function addSelectedInvoices() {
+        const rows = state.invoiceRows || [];
+        const targets = rows.filter(
+            inv => state.selectedInvoiceIds.has(Number(inv.id)) && inv.eligible && !state.invoices[inv.id]
+        );
+
+        if (!targets.length) {
+            toastWarning('لم يتم تحديد أي فاتورة مؤهلة.');
+            return;
+        }
+
+        const btn = $('invoiceAddSelectedBtn');
+        const originalText = btn ? btn.innerHTML : '';
+
+        if (btn) btn.disabled = true;
+
+        let added = 0;
+        let failed = 0;
+
+        for (let i = 0; i < targets.length; i++) {
+            const inv = targets[i];
+            if (btn) {
+                btn.innerHTML = `<span class="spinner-border spinner-border-sm me-2"></span> ${i + 1} / ${targets.length}`;
+            }
+            const ok = await loadInvoiceIntoState(inv);
+            if (ok) {
+                added++;
+                state.selectedInvoiceIds.delete(Number(inv.id));
+            } else {
+                failed++;
+            }
+        }
+
+        if (btn) {
+            btn.disabled = false;
+            btn.innerHTML = originalText;
+        }
+
+        hideInvoiceModal();
+        renderTabs();
+        renderItems();
+        renderSummary();
+        updateInvoiceSelectionSummary();
+
+        if (added) toastSuccess(`أُضيفت ${added} فاتورة.`);
+        if (failed) toastError(`تعذر تحميل ${failed} فاتورة — راجع الرسائل.`);
     }
 
     async function removeInvoice(invoiceId) {

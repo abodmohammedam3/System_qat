@@ -23,12 +23,20 @@ use Illuminate\Validation\ValidationException;
 
 class PurchaseDistributionController extends Controller
 {
+    /* حدّ قائمة فواتير الشراء في نافذة الاختيار */
+    private const INVOICES_LIST_LIMIT = 500;
+
     // ============================================================
     // الشاشات
     // ============================================================
     public function index()
     {
-        return view('operation.purchase-distribution.index');
+        $warehouses = \App\Models\Inventory\Stock::query()
+            ->where('is_active', 1)
+            ->orderBy('StockName')
+            ->get(['StockID', 'StockName']);
+
+        return view('operation.purchase-distribution.index', compact('warehouses'));
     }
 
     public function customerInvoicesPage()
@@ -42,34 +50,258 @@ class PurchaseDistributionController extends Controller
     }
 
     // ============================================================
-    // فواتير الشراء المرحّلة
+    // فواتير الشراء القابلة للتوزيع (مع أهلية محسوبة على الخادم)
     // ============================================================
     public function invoices(Request $request)
     {
+        $status = (string) $request->input('status', 'posted');
+
+        if (! in_array($status, ['posted', 'draft', 'all'], true)) {
+            $status = 'posted';
+        }
+
         $q = PurchaseInvoice::query()
-            ->with('supplierAccount')
-            ->where('is_posted', 1);
+            ->with([
+                'supplierAccount:accountID,accName',
+                'coin:coinsID,coinsCode',
+                'warehouse:StockID,StockName',
+            ]);
+
+        if ($status === 'posted') {
+            $q->where('is_posted', 1);
+        } elseif ($status === 'draft') {
+            $q->where('is_posted', 0);
+        }
 
         if ($request->filled('date')) {
             $q->whereDate('invoice_date', $request->input('date'));
         }
+
+        if ($request->filled('date_from')) {
+            $q->whereDate('invoice_date', '>=', $request->input('date_from'));
+        }
+
+        if ($request->filled('date_to')) {
+            $q->whereDate('invoice_date', '<=', $request->input('date_to'));
+        }
+
+        if ($request->filled('invoice_number')) {
+            $number = trim((string) $request->input('invoice_number'));
+
+            if ($number !== '') {
+                $q->where('invoice_number', 'like', "%{$number}%");
+            }
+        }
+
         if ($request->filled('supplier')) {
-            $term = $request->input('supplier');
+            $term = trim((string) $request->input('supplier'));
             $q->whereHas('supplierAccount', fn ($s) => $s->where('accName', 'like', "%{$term}%"));
         }
 
-        $rows = $q->orderByDesc('purchase_invoice_id')
-            ->limit(500)
-            ->get()
-            ->map(fn ($inv) => [
-                'id'             => $inv->purchase_invoice_id,
-                'invoice_number' => $inv->invoice_number,
-                'invoice_date'   => optional($inv->invoice_date)->format('Y-m-d'),
-                'supplier'       => $inv->supplierAccount?->accName ?? '—',
-                'total'          => (float) $inv->total_in_invoice_currency,
-            ]);
+        if ($request->filled('warehouse_id')) {
+            $q->where('warehouse_id', (int) $request->input('warehouse_id'));
+        }
 
-        return response()->json(['success' => true, 'data' => $rows]);
+        $invoices = $q->orderByDesc('invoice_date')
+            ->orderByDesc('purchase_invoice_id')
+            ->limit(self::INVOICES_LIST_LIMIT)
+            ->get();
+
+        $availability = $this->invoiceAvailabilityMap(
+            $invoices->pluck('purchase_invoice_id')->all()
+        );
+
+        $rows = $invoices->map(function (PurchaseInvoice $inv) use ($availability) {
+            $info        = $availability[(int) $inv->purchase_invoice_id] ?? null;
+            $available   = (float) ($info['available_quantity'] ?? 0);
+            $hasMovement = (bool) ($info['has_movement'] ?? false);
+
+            $eligible = (bool) $inv->is_posted && $hasMovement && $available > 0.000001;
+
+            $reason = null;
+
+            if (! $inv->is_posted) {
+                $reason = 'غير مرحّلة';
+            } elseif (! $hasMovement) {
+                $reason = 'لا توجد حركة مخزون';
+            } elseif ($available <= 0.000001) {
+                $reason = 'مستهلكة بالكامل';
+            }
+
+            return [
+                'id'                 => $inv->purchase_invoice_id,
+                'invoice_number'     => $inv->invoice_number,
+                'invoice_date'       => optional($inv->invoice_date)->format('Y-m-d'),
+                'supplier'           => $inv->supplierAccount?->accName ?? '—',
+                'warehouse_id'       => (int) $inv->warehouse_id,
+                'warehouse'          => $inv->warehouse?->StockName ?? '—',
+                'coin_id'            => (int) $inv->coin_id,
+                'currency_code'      => $inv->coin?->coinsCode ?? '',
+                'exchange_rate'      => (float) ($inv->exchange_rate ?: 1),
+                'total'              => (float) $inv->total_in_invoice_currency,
+                'is_posted'          => (bool) $inv->is_posted,
+                'items_count'        => (int) ($info['items_count'] ?? 0),
+                'total_quantity'     => round((float) ($info['total_quantity'] ?? 0), 6),
+                'available_quantity' => round($available, 6),
+                'eligible'           => $eligible,
+                'ineligible_reason'  => $reason,
+            ];
+        });
+
+        if ($request->boolean('eligible_only')) {
+            $rows = $rows->filter(fn ($row) => $row['eligible'])->values();
+        }
+
+        return response()->json([
+            'success' => true,
+            'data'    => $rows,
+            'meta'    => [
+                'count'          => $rows->count(),
+                'eligible_count' => $rows->where('eligible', true)->count(),
+                'limit'          => self::INVOICES_LIST_LIMIT,
+            ],
+        ]);
+    }
+
+    /**
+     * المتاح للتوزيع لكل فاتورة شراء — استعلامات مجمّعة لكل الفواتير
+     * المعروضة (بدون استعلام لكل فاتورة). نفس معادلة items():
+     * لكل دفعة (أصلية + مفرزات متعددة المستويات)
+     * المتاح = الكمية − الموزّع − المفرز.
+     *
+     * @param  array<int, int|string>  $invoiceIds
+     * @return array<int, array{has_movement: bool, items_count: int, total_quantity: float, available_quantity: float}>
+     */
+    protected function invoiceAvailabilityMap(array $invoiceIds): array
+    {
+        $invoiceIds = array_values(array_unique(array_map('intval', $invoiceIds)));
+
+        if (empty($invoiceIds)) {
+            return [];
+        }
+
+        $result = [];
+
+        foreach ($invoiceIds as $invoiceId) {
+            $result[$invoiceId] = [
+                'has_movement'       => false,
+                'items_count'        => 0,
+                'total_quantity'     => 0.0,
+                'available_quantity' => 0.0,
+            ];
+        }
+
+        $movements = InventoryMovement::query()
+            ->where('source_type', InventoryMovement::SOURCE_PURCHASE_INVOICE)
+            ->whereIn('source_id', $invoiceIds)
+            ->get(['movement_id', 'source_id']);
+
+        $movementOwner = [];
+
+        foreach ($movements as $movement) {
+            $movementOwner[(int) $movement->movement_id] = (int) $movement->source_id;
+        }
+
+        if (empty($movementOwner)) {
+            return $result;
+        }
+
+        $originalDetails = InventoryMovementDetail::query()
+            ->whereIn('movement_id', array_keys($movementOwner))
+            ->get(['movement_detail_id', 'movement_id', 'quantity']);
+
+        // movement_detail_id => [invoice_id, quantity]
+        $detailOwner = [];
+
+        foreach ($originalDetails as $detail) {
+            $owner = $movementOwner[(int) $detail->movement_id] ?? null;
+
+            if ($owner === null) {
+                continue;
+            }
+
+            $detailOwner[(int) $detail->movement_detail_id] = [
+                'invoice_id' => $owner,
+                'quantity'   => (float) $detail->quantity,
+            ];
+
+            $result[$owner]['has_movement'] = true;
+        }
+
+        if (empty($detailOwner)) {
+            return $result;
+        }
+
+        // مفرزات متعددة المستويات (نفس منطق items())
+        $visited  = array_keys($detailOwner);
+        $frontier = $visited;
+        $maxDepth = 10;
+        $depth    = 0;
+
+        while (! empty($frontier) && $depth++ < $maxDepth) {
+            $sortedRows = DB::table('inventory_movement_details as imd')
+                ->join('inventory_movements as im', 'im.movement_id', '=', 'imd.movement_id')
+                ->whereIn('imd.lot_source_detail_id', $frontier)
+                ->where('im.movement_type', InventoryMovement::TYPE_SORTING_IN)
+                ->whereNotIn('imd.movement_detail_id', $visited)
+                ->get(['imd.movement_detail_id', 'imd.lot_source_detail_id', 'imd.quantity']);
+
+            $nextFrontier = [];
+
+            foreach ($sortedRows as $row) {
+                $mdId   = (int) $row->movement_detail_id;
+                $parent = (int) $row->lot_source_detail_id;
+
+                if (isset($detailOwner[$mdId]) || ! isset($detailOwner[$parent])) {
+                    continue;
+                }
+
+                $detailOwner[$mdId] = [
+                    'invoice_id' => $detailOwner[$parent]['invoice_id'],
+                    'quantity'   => (float) $row->quantity,
+                ];
+
+                $visited[]      = $mdId;
+                $nextFrontier[] = $mdId;
+            }
+
+            $frontier = $nextFrontier;
+        }
+
+        $detailIds = array_keys($detailOwner);
+
+        $distributed = DistributionDetail::query()
+            ->select('movement_detail_id', DB::raw('SUM(CASE WHEN quantity_base > 0 THEN quantity_base ELSE quantity END) as total'))
+            ->whereIn('movement_detail_id', $detailIds)
+            ->whereNotNull('distribution_id')
+            ->whereHas('distribution')
+            ->groupBy('movement_detail_id')
+            ->pluck('total', 'movement_detail_id');
+
+        $sortedOut = DB::table('inventory_movement_details as imd')
+            ->join('inventory_movements as im', 'im.movement_id', '=', 'imd.movement_id')
+            ->whereIn('imd.lot_source_detail_id', $detailIds)
+            ->where('im.movement_type', InventoryMovement::TYPE_SORTING_OUT)
+            ->select('imd.lot_source_detail_id', DB::raw('SUM(imd.quantity) as total'))
+            ->groupBy('imd.lot_source_detail_id')
+            ->pluck('total', 'lot_source_detail_id');
+
+        foreach ($detailOwner as $mdId => $info) {
+            $invoiceId = $info['invoice_id'];
+            $quantity  = $info['quantity'];
+            $dist      = (float) ($distributed[$mdId] ?? 0);
+            $sort      = (float) ($sortedOut[$mdId] ?? 0);
+            $avail     = max(0.0, $quantity - $dist - $sort);
+
+            $result[$invoiceId]['total_quantity']     += $quantity;
+            $result[$invoiceId]['available_quantity'] += $avail;
+
+            if ($avail > 0.000001) {
+                $result[$invoiceId]['items_count']++;
+            }
+        }
+
+        return $result;
     }
 
     // ============================================================
@@ -83,8 +315,23 @@ class PurchaseDistributionController extends Controller
 
         $invoice = PurchaseInvoice::query()
             ->with('supplierAccount')
-            ->where('is_posted', 1)
-            ->findOrFail($id);
+            ->find($id);
+
+        if (! $invoice) {
+            return response()->json([
+                'success' => false,
+                'message' => 'فاتورة الشراء غير موجودة.',
+                'data'    => [],
+            ], 404);
+        }
+
+        if (! $invoice->is_posted) {
+            return response()->json([
+                'success' => false,
+                'message' => 'فاتورة الشراء رقم ' . $invoice->invoice_number . ' غير مرحّلة ولا يمكن التوزيع منها.',
+                'data'    => [],
+            ], 422);
+        }
 
         $movement = InventoryMovement::query()
             ->where('source_type', InventoryMovement::SOURCE_PURCHASE_INVOICE)
@@ -344,6 +591,23 @@ class PurchaseDistributionController extends Controller
                         ]);
                     }
                     $rootInvoices[$mdId] = $rootId;
+                }
+
+                // تحقق خادمي: لا توزيع من فاتورة شراء غير مرحّلة
+                $rootIds = array_values(array_unique(array_filter($rootInvoices)));
+
+                if (! empty($rootIds)) {
+                    $unpostedNumbers = PurchaseInvoice::query()
+                        ->whereIn('purchase_invoice_id', $rootIds)
+                        ->where('is_posted', 0)
+                        ->pluck('invoice_number');
+
+                    if ($unpostedNumbers->isNotEmpty()) {
+                        throw ValidationException::withMessages([
+                            'details' => 'لا يمكن التوزيع من فاتورة شراء غير مرحّلة: '
+                                . $unpostedNumbers->implode('، '),
+                        ]);
+                    }
                 }
 
                 $unitIds = collect($validated['details'])->pluck('unit_id')
