@@ -147,7 +147,7 @@ function applySalesExchangeRateState() {
         rateEl.readOnly = true;
         rateEl.tabIndex = -1;
         rateEl.classList.add('bg-light');
-        rateEl.value = '1.000000';
+        rateEl.value = '1';
         rateEl.title = 'سعر صرف عملة النظام ثابت = 1';
     } else {
         rateEl.readOnly = false;
@@ -352,6 +352,7 @@ function updateSalesPostingButtons() {
     const editBtn   = document.getElementById('btnEditSalesInvoice');
     const postBtn   = document.getElementById('btnPostSalesInvoice');
     const unpostBtn = document.getElementById('btnUnpostSalesInvoice');
+    const deleteBtn = document.getElementById('btnDeleteSalesInvoice');
     const printBtn  = document.getElementById('btnPrintSalesInvoice');
 
     const hasData  = hasSalesInvoiceData();
@@ -379,6 +380,12 @@ function updateSalesPostingButtons() {
         const show = hasData && isPosted;
         unpostBtn.classList.toggle('d-none', !show);
         unpostBtn.disabled = !hasData || !isPosted || !isView;
+    }
+
+    if (deleteBtn) {
+        const show = hasData && isView;
+        deleteBtn.classList.toggle('d-none', !show);
+        deleteBtn.disabled = !hasData || !isView;
     }
 
     if (printBtn) {
@@ -440,7 +447,7 @@ function clearSalesForm() {
     if (baseResetEl) baseResetEl.textContent = '0.00';
 
     const exchangeRateResetEl = document.getElementById('SalesExchangeRate');
-    if (exchangeRateResetEl) exchangeRateResetEl.value = '1.000000';
+    if (exchangeRateResetEl) exchangeRateResetEl.value = '1';
 
     hideSalesPaymentAccounts();
 
@@ -608,7 +615,7 @@ function salesExchangeRateChanged() {
     if (rateEl) {
         const rate = parseFloat(rateEl.value);
         if (!isNaN(rate) && rate <= 0) {
-            rateEl.value = '1.000000';
+            rateEl.value = '1';
         }
     }
     calculateSalesTotals();
@@ -679,9 +686,9 @@ function searchSalesInvoice() {
 
     const tr = document.createElement('tr');
     const td = document.createElement('td');
-    td.colSpan = 9;
+    td.colSpan = 8;
     td.className = 'text-center text-muted py-4';
-    td.innerHTML = '<span class="spinner-border spinner-border-sm me-2"></span> جاري التحميل...';
+    td.textContent = 'اكتب رقم الفاتورة أو اسم العميل للبحث.';
     tr.appendChild(td);
     tb.appendChild(tr);
 
@@ -689,7 +696,6 @@ function searchSalesInvoice() {
 
     setTimeout(() => {
         document.getElementById('salesInvoiceSearchInput')?.focus();
-        performSalesInvoiceSearch();
     }, 250);
 }
 
@@ -715,6 +721,18 @@ async function performSalesInvoiceSearch() {
     const tbody = document.getElementById('salesInvoiceSearchResults');
     tbody.replaceChildren();
 
+    // لا بحث بلا كلمة (حماية الأداء)
+    if (search === '') {
+        const tr0 = document.createElement('tr');
+        const td0 = document.createElement('td');
+        td0.colSpan = 8;
+        td0.className = 'text-center text-muted py-4';
+        td0.textContent = 'اكتب كلمة للبحث: رقم الفاتورة أو اسم العميل أو المرجع.';
+        tr0.appendChild(td0);
+        tbody.appendChild(tr0);
+        return;
+    }
+
     try {
         const raw = await salesApiGet(`/operation/sales/invoices/list?search=${encodeURIComponent(search)}`);
         const rows = Array.isArray(raw) ? raw : (raw.data || []);
@@ -722,7 +740,7 @@ async function performSalesInvoiceSearch() {
         if (rows.length === 0) {
             const tr = document.createElement('tr');
             const td = document.createElement('td');
-            td.colSpan = 9;
+            td.colSpan = 8;
             td.className = 'text-center text-muted py-4';
             td.textContent = 'لا توجد نتائج مطابقة';
             tr.appendChild(td);
@@ -774,14 +792,6 @@ async function performSalesInvoiceSearch() {
             }
             tdStatus.appendChild(badge);
             tr.appendChild(tdStatus);
-
-            const tdActions = document.createElement('td');
-            tdActions.className = 'text-nowrap';
-            tdActions.addEventListener('click', (e) => e.stopPropagation());
-
-            tdActions.appendChild(buildSalesPostToggleBtn(inv));
-            tdActions.appendChild(buildSalesDeleteBtn(inv));
-            tr.appendChild(tdActions);
 
             tbody.appendChild(tr);
         });
@@ -903,6 +913,17 @@ async function deleteSalesInvoice(id, number) {
     } catch (e) {
         salesNotify(e.message, 'danger');
     }
+}
+
+/* حذف الفاتورة المحمّلة على الشاشة (الزر بجانب الترحيل/التعديل) */
+async function deleteCurrentSalesInvoice() {
+    if (!currentSalesInvoiceId) {
+        salesNotify('لا توجد فاتورة للحذف', 'warning');
+        return;
+    }
+    const num = document.getElementById('SalesInvoiceNumber')?.value || '';
+    await deleteSalesInvoice(currentSalesInvoiceId, num);
+    updateSalesPostingButtons();
 }
 
 /* =========================================================
@@ -1520,6 +1541,7 @@ Object.assign(window, {
     postSalesInvoice,
     unpostSalesInvoice,
     deleteSalesInvoice,
+    deleteCurrentSalesInvoice,
     postCurrentSalesInvoice,
     unpostCurrentSalesInvoice,
     updateSalesPostingButtons,

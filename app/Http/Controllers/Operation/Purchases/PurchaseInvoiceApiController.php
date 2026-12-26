@@ -30,7 +30,15 @@ class PurchaseInvoiceApiController extends Controller
     {
         Permissions::authorize(config('permissions.purchase_invoices.view'));
 
-        $search = trim($request->input('search', ''));
+        $search = trim((string) $request->input('search', ''));
+
+        // لا نتائج بلا فلتر بحث (حماية الأداء)
+        if ($search === '') {
+            return response()->json([
+                'data' => [],
+                'meta' => ['requires_filter' => true, 'message' => 'أدخل كلمة للبحث: رقم الفاتورة أو اسم الرعوي أو الصنف أو المرجع.'],
+            ]);
+        }
 
         $query = PurchaseInvoice::query()
             ->with(['supplierAccount', 'coin'])
@@ -40,7 +48,7 @@ class PurchaseInvoiceApiController extends Controller
             $this->applySearch($query, $search);
         }
 
-        $invoices = $query->limit(100)->get()->map(function ($inv) {
+        $invoices = $query->limit(50)->get()->map(function ($inv) {
             return [
                 'purchase_invoice_id' => $inv->purchase_invoice_id,
                 'invoice_number'      => $inv->invoice_number,
@@ -53,7 +61,7 @@ class PurchaseInvoiceApiController extends Controller
             ];
         });
 
-        return response()->json(['data' => $invoices]);
+        return response()->json(['data' => $invoices, 'meta' => ['limit' => 50]]);
     }
 
     private function applySearch($query, string $search): void

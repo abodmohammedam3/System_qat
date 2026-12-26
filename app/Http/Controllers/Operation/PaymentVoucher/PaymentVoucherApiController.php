@@ -105,7 +105,19 @@ class PaymentVoucherApiController extends Controller
 
         try {
             $search  = trim((string) $request->query('search', ''));
-            $perPage = min(max((int) $request->query('per_page', 50), 10), 100);
+            $perPage = min(max((int) $request->query('per_page', 25), 10), 50);
+
+            // لا نتائج بلا فلتر بحث (حماية الأداء)
+            if ($search === '') {
+                return $this->ok([
+                    'rows' => [],
+                    'meta' => [
+                        'requires_filter' => true,
+                        'message' => 'أدخل كلمة للبحث: رقم السند أو المستفيد أو الصندوق/البنك.',
+                        'has_more' => false,
+                    ],
+                ]);
+            }
 
             $paginator = PaymentVoucherService::getListPaginated($search, $perPage);
 

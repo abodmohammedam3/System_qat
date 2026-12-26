@@ -99,7 +99,6 @@
                                 <th>طريقة الدفع</th>
                                 <th>الإجمالي</th>
                                 <th>الحالة</th>
-                                <th style="min-width: 180px;">إجراءات</th>
 
                             </tr>
 
@@ -110,11 +109,10 @@
                             <tr>
 
                                 <td
-                                    colspan="9"
+                                    colspan="8"
                                     class="text-center text-muted py-4"
                                 >
-                                    <span class="spinner-border spinner-border-sm me-2"></span>
-                                    جاري التحميل...
+                                    اكتب كلمة للبحث: رقم الفاتورة أو اسم العميل أو المرجع.
                                 </td>
 
                             </tr>

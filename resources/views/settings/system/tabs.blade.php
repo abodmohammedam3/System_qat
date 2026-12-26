@@ -23,11 +23,13 @@
     </li>
 
     <li class="nav-item" role="presentation">
-        <button class="nav-link disabled"
+        <button class="nav-link {{ ($activeTab ?? 'backup') === 'closings' ? 'active' : '' }}"
                 type="button"
+                data-bs-toggle="tab"
+                data-bs-target="#tab-closings"
                 role="tab">
-            <i class="bi bi-sliders"></i>
-            عام (قريباً)
+            <i class="bi bi-lock"></i>
+            الأقفالات
         </button>
     </li>
 

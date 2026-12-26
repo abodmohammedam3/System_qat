@@ -125,14 +125,14 @@ class PaymentVoucherService
 
     public static function getList(string $search = ''): Collection
     {
-        return self::buildListQuery($search)->limit(100)->get();
+        return self::buildListQuery($search)->limit(50)->get();
     }
 
     public static function getListPaginated(
         string $search = '',
-        int $perPage = 50
+        int $perPage = 25
     ): CursorPaginator {
-        $perPage = min(max($perPage, 10), 100);
+        $perPage = min(max($perPage, 10), 50);
 
         return self::buildListQuery($search)
             ->orderByDesc('paymentID')
@@ -1062,7 +1062,7 @@ class PaymentVoucherService
         return [
             'voucher'            => $voucher,
             'companyName'        => config('app.company_name')
-                                    ?? config('app.name', 'ERP'),
+                                    ?? config('app.name', 'نظام إدارة المخزون'),
             'companySubtitle'    => 'نظام إدارة الموارد',
             'formattedDate'      => $voucher->voucherDate
                                     ? $voucher->voucherDate->format('Y-m-d')

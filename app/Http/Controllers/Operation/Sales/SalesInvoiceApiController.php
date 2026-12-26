@@ -31,7 +31,15 @@ class SalesInvoiceApiController extends Controller
     {
         Permissions::authorize(config('permissions.sales_invoices.view'));
 
-        $search = trim($request->input('search', ''));
+        $search = trim((string) $request->input('search', ''));
+
+        // لا نتائج بلا فلتر بحث (حماية الأداء)
+        if ($search === '') {
+            return response()->json([
+                'data' => [],
+                'meta' => ['requires_filter' => true, 'message' => 'أدخل كلمة للبحث: رقم الفاتورة أو اسم العميل أو المرجع.'],
+            ]);
+        }
 
         $query = SalesInvoice::query()
             ->with(['customerAccount', 'coin'])
@@ -48,7 +56,7 @@ class SalesInvoiceApiController extends Controller
             });
         }
 
-        $invoices = $query->limit(100)->get()->map(function ($inv) {
+        $invoices = $query->limit(50)->get()->map(function ($inv) {
             return [
                 'sales_invoice_id' => $inv->sales_invoice_id,
                 'invoice_number'   => $inv->invoice_number,
@@ -61,7 +69,7 @@ class SalesInvoiceApiController extends Controller
             ];
         });
 
-        return response()->json(['data' => $invoices]);
+        return response()->json(['data' => $invoices, 'meta' => ['limit' => 50]]);
     }
 
    public function show($id)

@@ -103,7 +103,7 @@ class ReceiptVoucherService
             });
         }
 
-        return $query->limit(100)->get();
+        return $query->limit(50)->get();
     }
 
     public static function findForShow(int $id): ?ReceiptVoucher

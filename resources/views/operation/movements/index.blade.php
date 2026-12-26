@@ -1,6 +1,6 @@
 @extends('layouts.app')
 
-@section('title', 'حركات المخزون | نظام ERP')
+@section('title', 'حركات المخزون | نظام إدارة المخزون')
 
 @section('content')
 

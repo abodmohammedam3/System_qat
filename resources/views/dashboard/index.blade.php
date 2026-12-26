@@ -77,6 +77,7 @@
     ويفشل على Linux بـ View not found (موثّق في تقارير فحص/8.md:102-152).
 --}}
 <script>
+    window.DASHBOARD_CURRENCY_CODE = @json($systemCurrencyCode ?? '');
     window.DASHBOARD_INITIAL = {!! json_encode([
         'indicators' => $initial['indicators'] ?? [],
         'summary'    => $initial['summary'] ?? [],

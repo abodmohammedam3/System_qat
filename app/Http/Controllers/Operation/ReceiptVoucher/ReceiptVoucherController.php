@@ -61,7 +61,7 @@ class ReceiptVoucherController extends Controller
             ->locale('ar')
             ->translatedFormat('d/m/Y H:i');
 
-        $companyName = config('app.company_name', 'نظام ERP');
+        $companyName = config('app.company_name', 'نظام إدارة المخزون');
         $currencyName = $voucher->currency->coinsName ?? '';
 
         $amountWords = Tafqeet::numberToWords(

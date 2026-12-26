@@ -1,6 +1,6 @@
 @extends('layouts.app')
 
-@section('title', 'فواتير الشراء | نظام ERP')
+@section('title', 'فواتير الشراء | نظام إدارة المخزون')
 
 @section('content')
 
@@ -117,14 +117,12 @@
                                 <th>طريقة الدفع</th>
                                 <th>الإجمالي</th>
                                 <th>الحالة</th>
-                                <th style="min-width: 180px;">إجراءات</th>
                             </tr>
                         </thead>
                         <tbody id="invoiceSearchResults">
                             <tr>
-                                <td colspan="9" class="text-center text-muted py-4">
-                                    <span class="spinner-border spinner-border-sm me-2"></span>
-                                    جاري التحميل...
+                                <td colspan="8" class="text-center text-muted py-4">
+                                    اكتب كلمة للبحث: رقم الفاتورة أو اسم الرعوي أو الصنف.
                                 </td>
                             </tr>
                         </tbody>

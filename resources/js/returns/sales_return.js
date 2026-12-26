@@ -285,6 +285,7 @@ function updateSalesReturnPostingButtons() {
     const editBtn   = document.getElementById('btnEditSalesReturn');
     const postBtn   = document.getElementById('btnPostSalesReturn');
     const unpostBtn = document.getElementById('btnUnpostSalesReturn');
+    const deleteBtn = document.getElementById('btnDeleteSalesReturn');
     const printBtn  = document.getElementById('btnPrintSalesReturn');
 
     const hasData  = hasSalesReturnData();
@@ -308,7 +309,23 @@ function updateSalesReturnPostingButtons() {
         unpostBtn.disabled = !hasData || !isPosted || !isView;
     }
 
+    if (deleteBtn) {
+        const show = hasData && isView;
+        deleteBtn.classList.toggle('d-none', !show);
+        deleteBtn.disabled = !hasData || !isView;
+    }
+
     if (printBtn) printBtn.disabled = !hasData;
+}
+
+async function deleteCurrentSalesReturn() {
+    if (!currentSalesReturnId) {
+        salesReturnNotify('لا يوجد مرتجع للحذف', 'warning');
+        return;
+    }
+    const num = document.getElementById('salesReturnNumber')?.value || document.getElementById('returnNumber')?.value || '';
+    await deleteSalesReturn(currentSalesReturnId, num);
+    updateSalesReturnPostingButtons();
 }
 
 /* =========================================================================
@@ -689,6 +706,17 @@ async function performOriginalSalesInvoiceSearch() {
     if (!tbody) return;
     tbody.replaceChildren();
 
+    if (search === '') {
+        const tr0 = document.createElement('tr');
+        const td0 = document.createElement('td');
+        td0.colSpan = 7;
+        td0.className = 'text-center text-muted py-4';
+        td0.textContent = 'اكتب كلمة للبحث: رقم الفاتورة أو اسم العميل.';
+        tr0.appendChild(td0);
+        tbody.appendChild(tr0);
+        return;
+    }
+
     try {
         const raw = await salesReturnApiGet(
             `/operation/sales/invoices/list?search=${encodeURIComponent(search)}`
@@ -859,9 +887,9 @@ function searchSalesReturn() {
 
     const tr = document.createElement('tr');
     const td = document.createElement('td');
-    td.colSpan = 8;
+    td.colSpan = 7;
     td.className = 'text-center text-muted py-4';
-    td.innerHTML = '<span class="spinner-border spinner-border-sm me-2"></span> جاري التحميل...';
+    td.textContent = 'اكتب كلمة للبحث: رقم المرتجع أو العميل أو رقم الفاتورة الأصلية.';
     tr.appendChild(td);
     tb.appendChild(tr);
 
@@ -869,7 +897,6 @@ function searchSalesReturn() {
 
     setTimeout(() => {
         searchInput?.focus();
-        performSalesReturnSearch();
     }, 250);
 }
 
@@ -892,6 +919,18 @@ async function performSalesReturnSearch() {
     if (!tbody) return;
     tbody.replaceChildren();
 
+    // لا بحث بلا كلمة (حماية الأداء)
+    if (search === '') {
+        const tr0 = document.createElement('tr');
+        const td0 = document.createElement('td');
+        td0.colSpan = 7;
+        td0.className = 'text-center text-muted py-4';
+        td0.textContent = 'اكتب كلمة للبحث: رقم المرتجع أو العميل أو رقم الفاتورة الأصلية.';
+        tr0.appendChild(td0);
+        tbody.appendChild(tr0);
+        return;
+    }
+
     try {
         const raw = await salesReturnApiGet(
             `/operation/sales/returns/list?search=${encodeURIComponent(search)}`
@@ -901,7 +940,7 @@ async function performSalesReturnSearch() {
         if (rows.length === 0) {
             const tr = document.createElement('tr');
             const td = document.createElement('td');
-            td.colSpan = 8;
+            td.colSpan = 7;
             td.className = 'text-center text-muted py-4';
             td.textContent = 'لا توجد نتائج مطابقة';
             tr.appendChild(td);
@@ -943,14 +982,6 @@ async function performSalesReturnSearch() {
             }
             tdStatus.appendChild(badge);
             tr.appendChild(tdStatus);
-
-            const tdActions = document.createElement('td');
-            tdActions.className = 'text-nowrap';
-            tdActions.addEventListener('click', e => e.stopPropagation());
-
-            tdActions.appendChild(buildSalesReturnPostToggleBtn(ret));
-            tdActions.appendChild(buildSalesReturnDeleteBtn(ret));
-            tr.appendChild(tdActions);
 
             tbody.appendChild(tr);
         });
@@ -1359,6 +1390,7 @@ Object.assign(window, {
     postSalesReturn,
     unpostSalesReturn,
     deleteSalesReturn,
+    deleteCurrentSalesReturn,
     postCurrentSalesReturn,
     unpostCurrentSalesReturn,
     updateSalesReturnPostingButtons,

@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Dashboard;
 use App\Http\Controllers\Controller;
 use App\Services\Dashboard\DashboardService;
 use App\Support\DashboardCache;
+use App\Support\Money;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Log;
@@ -60,7 +61,8 @@ class DashboardController extends Controller
         }
 
         return view('dashboard.index', [
-            'initial' => $initial,
+            'initial'            => $initial,
+            'systemCurrencyCode' => Money::systemCode(),
         ]);
     }
 

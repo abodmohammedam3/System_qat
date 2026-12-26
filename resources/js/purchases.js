@@ -313,6 +313,7 @@ function updatePostingButtons() {
     const editBtn = document.getElementById('btnEditInvoice');
     const postBtn = document.getElementById('btnPostInvoice');
     const unpostBtn = document.getElementById('btnUnpostInvoice');
+    const deleteBtn = document.getElementById('btnDeleteInvoice');
     const printBtn = document.getElementById('btnPrintInvoice');
 
     const hasData = hasInvoiceData();
@@ -342,9 +343,26 @@ function updatePostingButtons() {
         unpostBtn.disabled = !hasData || !isPosted || !isView;
     }
 
+    if (deleteBtn) {
+        const show = hasData && isView;
+        deleteBtn.classList.toggle('d-none', !show);
+        deleteBtn.disabled = !hasData || !isView;
+    }
+
     if (printBtn) {
         printBtn.disabled = !hasData;
     }
+}
+
+async function deleteCurrentInvoice() {
+    if (!currentInvoiceId) {
+        notify('لا توجد فاتورة للحذف', 'warning');
+        return;
+    }
+    const num = document.getElementById('invoiceNumber')?.value
+        || document.getElementById('invoiceNumberDisplay')?.value || '';
+    await deleteInvoice(currentInvoiceId, num);
+    updatePostingButtons();
 }
 
 async function resetInvoice() {
@@ -720,9 +738,9 @@ function searchInvoice() {
 
     const tr = document.createElement('tr');
     const td = document.createElement('td');
-    td.colSpan = 9;
+    td.colSpan = 8;
     td.className = 'text-center text-muted py-4';
-    td.innerHTML = '<span class="spinner-border spinner-border-sm me-2"></span> جاري التحميل...';
+    td.textContent = 'اكتب كلمة للبحث: رقم الفاتورة أو اسم الرعوي أو الصنف.';
     tr.appendChild(td);
     tb.appendChild(tr);
 
@@ -730,7 +748,6 @@ function searchInvoice() {
 
     setTimeout(() => {
         searchInput?.focus();
-        performInvoiceSearch();
     }, 250);
 }
 
@@ -755,6 +772,18 @@ async function performInvoiceSearch() {
     const tbody = document.getElementById('invoiceSearchResults');
     tbody.replaceChildren();
 
+    // لا بحث بلا كلمة (حماية الأداء)
+    if (search === '') {
+        const tr0 = document.createElement('tr');
+        const td0 = document.createElement('td');
+        td0.colSpan = 8;
+        td0.className = 'text-center text-muted py-4';
+        td0.textContent = 'اكتب كلمة للبحث: رقم الفاتورة أو اسم الرعوي أو الصنف.';
+        tr0.appendChild(td0);
+        tbody.appendChild(tr0);
+        return;
+    }
+
     try {
         const raw = await apiGet(`/operation/purchases/invoicesPurch/list?search=${encodeURIComponent(search)}`);
         const rows = Array.isArray(raw) ? raw : (raw.data || []);
@@ -762,7 +791,7 @@ async function performInvoiceSearch() {
         if (rows.length === 0) {
             const tr = document.createElement('tr');
             const td = document.createElement('td');
-            td.colSpan = 9;
+            td.colSpan = 8;
             td.className = 'text-center text-muted py-4';
             td.textContent = 'لا توجد نتائج مطابقة';
             tr.appendChild(td);
@@ -814,14 +843,6 @@ async function performInvoiceSearch() {
             }
             tdStatus.appendChild(badge);
             tr.appendChild(tdStatus);
-
-            const tdActions = document.createElement('td');
-            tdActions.className = 'text-nowrap';
-            tdActions.addEventListener('click', (e) => e.stopPropagation());
-
-            tdActions.appendChild(buildPostToggleBtn(inv));
-            tdActions.appendChild(buildDeleteBtn(inv));
-            tr.appendChild(tdActions);
 
             tbody.appendChild(tr);
         });
@@ -1462,6 +1483,7 @@ Object.assign(window, {
     performInvoiceSearch,
     debouncedInvoiceSearch,
     clearInvoiceSearch,
+    deleteCurrentInvoice,
     saveInvoice,
     saveAndNewInvoice,
     editInvoice,

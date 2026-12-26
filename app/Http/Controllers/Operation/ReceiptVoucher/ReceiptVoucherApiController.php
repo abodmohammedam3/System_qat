@@ -48,6 +48,15 @@ class ReceiptVoucherApiController extends Controller
 
         try {
             $search = trim((string) $request->input('search', ''));
+
+            // لا نتائج بلا فلتر بحث (حماية الأداء)
+            if ($search === '') {
+                return $this->ok([
+                    'rows' => [],
+                    'meta' => ['requires_filter' => true, 'message' => 'أدخل كلمة للبحث: رقم السند أو اسم العميل أو الصندوق.'],
+                ]);
+            }
+
             $vouchers = ReceiptVoucherService::getList($search);
 
             $rows = $vouchers->map(

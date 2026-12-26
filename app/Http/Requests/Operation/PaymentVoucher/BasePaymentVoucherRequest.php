@@ -22,7 +22,7 @@ abstract class BasePaymentVoucherRequest extends FormRequest
 {
     /**
      * الحد الأقصى لعمق شجرة الحسابات في فحص fallback.
-     * الشجرة النموذجية في ERP: 5-7 مستويات.
+     * الشجرة النموذجية: 5-7 مستويات.
      * 20 حماية استباقية ضد الدوران اللانهائي.
      */
     private const MAX_TREE_DEPTH = 20;

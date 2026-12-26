@@ -29,7 +29,15 @@ class PurchaseReturnApiController extends Controller
     {
         Permissions::authorize(config('permissions.purchase_returns.view'));
 
-        $search = trim($request->input('search', ''));
+        $search = trim((string) $request->input('search', ''));
+
+        // لا نتائج بلا فلتر بحث (حماية الأداء)
+        if ($search === '') {
+            return response()->json([
+                'data' => [],
+                'meta' => ['requires_filter' => true, 'message' => 'أدخل كلمة للبحث: رقم المرتجع أو الرعوي أو رقم الفاتورة الأصلية.'],
+            ]);
+        }
 
         $query = PurchaseReturn::query()
             ->with(['supplierAccount', 'coin', 'originalInvoice'])
@@ -49,7 +57,7 @@ class PurchaseReturnApiController extends Controller
             });
         }
 
-        $returns = $query->limit(100)->get()->map(function ($ret) {
+        $returns = $query->limit(50)->get()->map(function ($ret) {
             return [
                 'purchase_return_id'           => $ret->purchase_return_id,
                 'return_number'                => $ret->return_number,
@@ -64,7 +72,7 @@ class PurchaseReturnApiController extends Controller
             ];
         });
 
-        return response()->json(['data' => $returns]);
+        return response()->json(['data' => $returns, 'meta' => ['limit' => 50]]);
     }
 
     /**

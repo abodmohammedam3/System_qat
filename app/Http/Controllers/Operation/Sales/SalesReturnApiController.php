@@ -29,7 +29,15 @@ public function list(Request $request)
 {
     Permissions::authorize(config('permissions.sales_returns.view'));
 
-    $search = trim($request->input('search', ''));
+    $search = trim((string) $request->input('search', ''));
+
+    // لا نتائج بلا فلتر بحث (حماية الأداء)
+    if ($search === '') {
+        return response()->json([
+            'data' => [],
+            'meta' => ['requires_filter' => true, 'message' => 'أدخل كلمة للبحث: رقم المرتجع أو العميل أو رقم الفاتورة الأصلية.'],
+        ]);
+    }
 
     $query = SalesReturn::query()
         ->with(['customerAccount', 'coin', 'originalInvoice'])
@@ -49,7 +57,7 @@ public function list(Request $request)
         });
     }
 
-    $returns = $query->limit(100)->get()->map(function ($ret) {
+    $returns = $query->limit(50)->get()->map(function ($ret) {
         return [
             'sales_return_id'           => $ret->sales_return_id,
             'return_number'             => $ret->return_number,
@@ -65,7 +73,7 @@ public function list(Request $request)
         ];
     });
 
-    return response()->json(['data' => $returns]);
+    return response()->json(['data' => $returns, 'meta' => ['limit' => 50]]);
 }
 
     /**

@@ -178,6 +178,17 @@
 
     <button
         type="button"
+        class="btn btn-danger d-none"
+        id="btnDeleteSalesReturn"
+        onclick="deleteCurrentSalesReturn()"
+        disabled
+    >
+        <i class="bi bi-trash"></i>
+        حذف
+    </button>
+
+    <button
+        type="button"
         class="btn btn-warning"
         id="btnEditSalesReturn"
         onclick="editSalesReturn()"

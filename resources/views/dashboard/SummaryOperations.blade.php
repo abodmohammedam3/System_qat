@@ -14,13 +14,14 @@
 
                     <h6 class="text-muted">
                         إجمالي المبيعات
+                        <span class="badge text-bg-light border ms-1 dashboard-currency-code">{{ $systemCurrencyCode ?? '' }}</span>
                     </h6>
 
                     <h4
                         id="dashboardSalesTotal"
                         class="mb-0">
 
-                        0
+                        —
 
                     </h4>
 
@@ -41,13 +42,14 @@
 
                     <h6 class="text-muted">
                         إجمالي المشتريات
+                        <span class="badge text-bg-light border ms-1 dashboard-currency-code">{{ $systemCurrencyCode ?? '' }}</span>
                     </h6>
 
                     <h4
                         id="dashboardPurchaseTotal"
                         class="mb-0">
 
-                        0
+                        —
 
                     </h4>
 
@@ -74,7 +76,7 @@
                         id="dashboardStockMovementsCount"
                         class="mb-0">
 
-                        0
+                        —
 
                     </h4>
 

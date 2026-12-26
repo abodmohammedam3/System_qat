@@ -1,7 +1,7 @@
 
 @extends('layouts.app')
 
-@section('title', 'مرتجعات المبيعات | نظام ERP')
+@section('title', 'مرتجعات المبيعات | نظام إدارة المخزون')
 
 @section('content')
 
@@ -225,15 +225,13 @@
                                 <th>طريقة الدفع</th>
                                 <th>الإجمالي</th>
                                 <th>الحالة</th>
-                                <th style="min-width: 180px;">إجراءات</th>
                             </tr>
                         </thead>
 
                         <tbody id="salesReturnSearchResults">
                             <tr>
-                                <td colspan="8" class="text-center text-muted py-4">
-                                    <span class="spinner-border spinner-border-sm me-2"></span>
-                                    جاري التحميل...
+                                <td colspan="7" class="text-center text-muted py-4">
+                                    اكتب كلمة للبحث: رقم المرتجع أو العميل أو رقم الفاتورة الأصلية.
                                 </td>
                             </tr>
                         </tbody>

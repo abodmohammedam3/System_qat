@@ -243,6 +243,7 @@ function updatePurchaseReturnPostingButtons() {
     const editBtn   = document.getElementById('btnEditPurchaseReturn');
     const postBtn   = document.getElementById('btnPostPurchaseReturn');
     const unpostBtn = document.getElementById('btnUnpostPurchaseReturn');
+    const deleteBtn = document.getElementById('btnDeletePurchaseReturn');
     const printBtn  = document.getElementById('btnPrintPurchaseReturn');
 
     const hasData  = hasPurchaseReturnData();
@@ -266,9 +267,25 @@ function updatePurchaseReturnPostingButtons() {
         unpostBtn.disabled = !hasData || !isPosted || !isView;
     }
 
+    if (deleteBtn) {
+        const show = hasData && isView;
+        deleteBtn.classList.toggle('d-none', !show);
+        deleteBtn.disabled = !hasData || !isView;
+    }
+
     if (printBtn) {
         printBtn.disabled = !hasData;
     }
+}
+
+async function deleteCurrentPurchaseReturn() {
+    if (!currentPurchaseReturnId) {
+        purchaseReturnNotify('لا يوجد مرتجع للحذف', 'warning');
+        return;
+    }
+    const num = document.getElementById('purchaseReturnNumber')?.value || document.getElementById('returnNumber')?.value || '';
+    await deletePurchaseReturn(currentPurchaseReturnId, num);
+    updatePurchaseReturnPostingButtons();
 }
 
 async function resetPurchaseReturn() {
@@ -540,6 +557,17 @@ async function performOriginalPurchaseInvoiceSearch() {
     const search = purchaseReturnGetValue('originalPurchaseInvoiceSearchInput').trim();
     const tbody = document.getElementById('originalPurchaseInvoiceSearchResults');
     tbody.replaceChildren();
+
+    if (search === '') {
+        const tr0 = document.createElement('tr');
+        const td0 = document.createElement('td');
+        td0.colSpan = 7;
+        td0.className = 'text-center text-muted py-4';
+        td0.textContent = 'اكتب كلمة للبحث: رقم الفاتورة أو اسم الرعوي أو الصنف.';
+        tr0.appendChild(td0);
+        tbody.appendChild(tr0);
+        return;
+    }
 
     try {
         /* ✅ مسار مخصص: يُرجع فقط الفواتير التي ما زال بها رصيد قابل للإرجاع */
@@ -849,9 +877,9 @@ function searchPurchaseReturn() {
 
     const tr = document.createElement('tr');
     const td = document.createElement('td');
-    td.colSpan = 8;
+    td.colSpan = 7;
     td.className = 'text-center text-muted py-4';
-    td.innerHTML = '<span class="spinner-border spinner-border-sm me-2"></span> جاري التحميل...';
+    td.textContent = 'اكتب كلمة للبحث: رقم المرتجع أو الرعوي أو رقم الفاتورة الأصلية.';
     tr.appendChild(td);
     tb.appendChild(tr);
 
@@ -859,7 +887,6 @@ function searchPurchaseReturn() {
 
     setTimeout(() => {
         searchInput?.focus();
-        performPurchaseReturnSearch();
     }, 250);
 }
 
@@ -888,7 +915,20 @@ function clearPurchaseReturnSearch() {
 async function performPurchaseReturnSearch() {
     const search = purchaseReturnGetValue('purchaseReturnSearchInput').trim();
     const tbody = document.getElementById('purchaseReturnSearchResults');
+    if (!tbody) return;
     tbody.replaceChildren();
+
+    // لا بحث بلا كلمة (حماية الأداء)
+    if (search === '') {
+        const tr0 = document.createElement('tr');
+        const td0 = document.createElement('td');
+        td0.colSpan = 7;
+        td0.className = 'text-center text-muted py-4';
+        td0.textContent = 'اكتب كلمة للبحث: رقم المرتجع أو الرعوي أو رقم الفاتورة الأصلية.';
+        tr0.appendChild(td0);
+        tbody.appendChild(tr0);
+        return;
+    }
 
     try {
         const raw = await purchaseReturnApiGet(`/operation/purchases/returns/list?search=${encodeURIComponent(search)}`);
@@ -897,7 +937,7 @@ async function performPurchaseReturnSearch() {
         if (rows.length === 0) {
             const tr = document.createElement('tr');
             const td = document.createElement('td');
-            td.colSpan = 8;
+            td.colSpan = 7;
             td.className = 'text-center text-muted py-4';
             td.textContent = 'لا توجد نتائج مطابقة';
             tr.appendChild(td);
@@ -944,14 +984,6 @@ async function performPurchaseReturnSearch() {
             }
             tdStatus.appendChild(badge);
             tr.appendChild(tdStatus);
-
-            const tdActions = document.createElement('td');
-            tdActions.className = 'text-nowrap';
-            tdActions.addEventListener('click', (e) => e.stopPropagation());
-
-            tdActions.appendChild(buildPurchaseReturnPostToggleBtn(ret));
-            tdActions.appendChild(buildPurchaseReturnDeleteBtn(ret));
-            tr.appendChild(tdActions);
 
             tbody.appendChild(tr);
         });
@@ -1440,6 +1472,7 @@ Object.assign(window, {
     postPurchaseReturn,
     unpostPurchaseReturn,
     deletePurchaseReturn,
+    deleteCurrentPurchaseReturn,
     postCurrentPurchaseReturn,
     unpostCurrentPurchaseReturn,
     updatePurchaseReturnPostingButtons,

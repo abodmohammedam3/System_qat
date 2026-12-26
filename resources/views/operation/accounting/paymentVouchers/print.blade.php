@@ -404,7 +404,7 @@
             <div class="company-info">
 
                 <div class="company-logo">
-                    ERP
+                    <i class="bi bi-journal-text"></i>
                 </div>
 
                 <div>

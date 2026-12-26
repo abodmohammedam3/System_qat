@@ -17,7 +17,7 @@
                 <i class="bi bi-grid-1x2-fill fs-5"></i>
             </span>
             <span>
-                <span class="d-block fw-bold">نظام ERP</span>
+                <span class="d-block fw-bold">نظام إدارة المخزون</span>
                 <small class="text-white-50">إدارة موارد المؤسسة</small>
             </span>
         </a>

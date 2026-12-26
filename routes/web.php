@@ -1158,6 +1158,19 @@ Route::prefix('settings/system')
                 Route::post('/cleanup', [\App\Http\Controllers\Settings\BackupController::class, 'cleanup'])
                     ->name('cleanup');
             });
+
+        // الأقفالات (المرحلة 5)
+        Route::prefix('closings')
+            ->name('closings.')
+            ->group(function () {
+                Route::get('/', [\App\Http\Controllers\Settings\FiscalClosingController::class, 'index'])
+                    ->name('index');
+                Route::post('/close', [\App\Http\Controllers\Settings\FiscalClosingController::class, 'close'])
+                    ->name('close');
+                Route::post('/{id}/reopen', [\App\Http\Controllers\Settings\FiscalClosingController::class, 'reopen'])
+                    ->whereNumber('id')
+                    ->name('reopen');
+            });
     });
 
 

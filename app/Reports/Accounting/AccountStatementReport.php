@@ -343,6 +343,20 @@ class AccountStatementReport implements Report
         $openingDebit = 0.0;
         $openingCredit = 0.0;
 
+        // المرحلة 5: ربط بكشف الحساب بلقطة الإقفال (بلا فلتر عملة)
+        $closingBoundary = null;
+        if (!empty($filters['date_from']) && $currencyFilterId === null) {
+            $closingBoundary = app(\App\Services\Accounting\PeriodClosingService::class)
+                ->reportBoundary((string) $filters['date_from']);
+        }
+
+        if ($closingBoundary) {
+            $query->where('je.entryDate', '>', $closingBoundary['period_end']);
+            $query->where(function ($q) {
+                $q->whereNull('je.docType')->orWhere('je.docType', '<>', 'fiscal_opening');
+            });
+        }
+
         if (!empty($filters['date_from'])) {
             $query->where('je.entryDate', '>=', $filters['date_from']);
         }
@@ -367,7 +381,48 @@ class AccountStatementReport implements Report
         // افتتاحيات مجمّعة لكل حساب (استعلام واحد GROUP BY)
         $openings = [];
 
-        if (!empty($filters['date_from'])) {
+        if ($closingBoundary) {
+            // الأساس من اللقطة التراكمية حتى نهاية الفترة المقفلة
+            foreach ($accountIds as $accId) {
+                $b = $closingBoundary['balances'][(int) $accId] ?? null;
+                if (!$b) {
+                    continue;
+                }
+                $d = (float) $b['d'];
+                $c = (float) $b['c'];
+                $openings[(int) $accId] = [
+                    'd' => $d, 'c' => $c, 'od' => $d, 'oc' => $c,
+                    'coin_count' => (abs($d) + abs($c) > 0.005) ? 1 : 0,
+                    'single_coin_id' => null,
+                ];
+            }
+
+            // + الحركة بعد نهاية الفترة المقفلة وقبل بداية الفترة
+            $extraQuery = JournalEntryLine::query()
+                ->join('journal_entries as je', 'je.entryID', '=', 'journal_entry_lines.entryID')
+                ->whereIn('journal_entry_lines.accountID', $accountIds)
+                ->where('je.entryDate', '>', $closingBoundary['period_end'])
+                ->where('je.entryDate', '<', $filters['date_from'])
+                ->where(function ($q) {
+                    $q->whereNull('je.docType')->orWhere('je.docType', '<>', 'fiscal_opening');
+                });
+
+            foreach ($extraQuery->toBase()
+                ->select('journal_entry_lines.accountID')
+                ->selectRaw('COALESCE(SUM(journal_entry_lines.localDebit), 0) as d')
+                ->selectRaw('COALESCE(SUM(journal_entry_lines.localCredit), 0) as c')
+                ->groupBy('journal_entry_lines.accountID')
+                ->get() as $o) {
+                $accId = (int) $o->accountID;
+                $base = $openings[$accId] ?? ['d' => 0.0, 'c' => 0.0, 'od' => 0.0, 'oc' => 0.0, 'coin_count' => 0, 'single_coin_id' => null];
+                $base['d'] = round($base['d'] + (float) $o->d, 2);
+                $base['c'] = round($base['c'] + (float) $o->c, 2);
+                $base['od'] = round($base['od'] + (float) $o->d, 2);
+                $base['oc'] = round($base['oc'] + (float) $o->c, 2);
+                $base['coin_count'] = 1;
+                $openings[$accId] = $base;
+            }
+        } elseif (!empty($filters['date_from'])) {
             $openQuery = JournalEntryLine::query()
                 ->join('journal_entries as je', 'je.entryID', '=', 'journal_entry_lines.entryID')
                 ->whereIn('journal_entry_lines.accountID', $accountIds)

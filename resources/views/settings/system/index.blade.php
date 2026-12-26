@@ -35,6 +35,9 @@
         {{-- المستوى الثاني — تاب المستخدمين والأدوار (نُقل من القائمة الجانبية) --}}
         @include('settings.system.users-tab')
 
+        {{-- تاب الأقفالات (المرحلة 5) --}}
+        @include('settings.system.closings-tab')
+
     </div>
 
 </div>
@@ -52,4 +55,5 @@
     لا يُضبط activeTab=users، وكان هذا يمنع تحميل users.js فيبقى الجدول
     عالقاً على "جارٍ التحميل…". السكربت آمن لوجوده على كل التابات. --}}
     @vite(['resources/js/pages/users.js'])
+    @vite(['resources/js/pages/fiscal-closings.js'])
 @endpush

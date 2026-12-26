@@ -1,6 +1,6 @@
 @extends('layouts.app')
 
-@section('title', 'سندات الصرف | نظام ERP')
+@section('title', 'سندات الصرف | نظام إدارة المخزون')
 
 @section('content')
 
@@ -62,6 +62,10 @@
         </button>
         <button type="button" class="btn btn-outline-warning d-none" id="btnUnpostPaymentVoucher">
             <i class="bi bi-arrow-counterclockwise"></i> إلغاء الترحيل
+        </button>
+
+        <button type="button" class="btn btn-danger d-none" id="btnDeletePaymentVoucher" disabled>
+            <i class="bi bi-trash"></i> حذف
         </button>
 
         <button type="button" class="btn btn-dark" id="btnPrintPaymentVoucher" disabled>

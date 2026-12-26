@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Models\Accounting\CharAccount;
+use App\Services\Accounting\PeriodClosingService;
 use App\Models\Accounting\Coin;
 use App\Models\Accounting\JournalEntry;
 use App\Models\Accounting\JournalEntryLine;
@@ -24,6 +25,9 @@ class JournalEntryService
 
     public static function create(array $options): ?int
     {
+        // 0) قفل الفترات (المرحلة 5): لا قيد بتاريخ داخل فترة مقفلة
+        self::assertEntryDateOpen((string) ($options['entryDate'] ?? now()->toDateString()));
+
         // 1) التحقق على المبالغ كما وصلت (قبل التقريب): الحسابات وصلاحيتها
         //    للترحيل، العملة، سعر الصرف، واتساق الأجنبي مع المحلي.
         $rawLines = $options['lines'] ?? [];
@@ -91,6 +95,15 @@ class JournalEntryService
     {
         if ($entryID <= 0) {
             return false;
+        }
+
+        // 0) قفل الفترات: يُفحص تاريخ القيد الحالي والتاريخ الجديد
+        $currentDate = JournalEntry::query()->where('entryID', $entryID)->value('entryDate');
+        if ($currentDate !== null) {
+            self::assertEntryDateOpen((string) $currentDate);
+        }
+        if (isset($options['entryDate'])) {
+            self::assertEntryDateOpen((string) $options['entryDate']);
         }
 
         $rawLines = $options['lines'] ?? [];
@@ -173,6 +186,12 @@ class JournalEntryService
             return true;
         }
 
+        // 0) قفل الفترات: لا حذف قيد داخل فترة مقفلة
+        $entryDate = JournalEntry::query()->where('entryID', $entryID)->value('entryDate');
+        if ($entryDate !== null) {
+            self::assertEntryDateOpen((string) $entryDate);
+        }
+
         try {
             return self::runInTransaction(
                 fn () => self::deleteWithinTransaction($entryID)
@@ -228,6 +247,17 @@ class JournalEntryService
     {
         if ($docNumber === '') {
             return true;
+        }
+
+        // 0) قفل الفترات: لا حذف قيود داخل فترة مقفلة
+        $datesQuery = JournalEntry::query()->where('docNumber', $docNumber);
+        if (! empty($docTypes)) {
+            $datesQuery->whereIn('docType', $docTypes);
+        }
+        foreach ($datesQuery->pluck('entryDate') as $date) {
+            if ($date !== null) {
+                self::assertEntryDateOpen((string) $date);
+            }
         }
 
         try {
@@ -701,6 +731,19 @@ class JournalEntryService
         }
 
         AccountBalanceService::recalculateBatch($accountIDs);
+    }
+
+    // =========================================================
+    // PERIOD LOCK HELPER (المرحلة 5)
+    // =========================================================
+
+    private static function assertEntryDateOpen(string $date): void
+    {
+        $date = substr(trim($date), 0, 10);
+        if ($date === '' || $date === '0000-00-00') {
+            return;
+        }
+        app(PeriodClosingService::class)->assertOpen($date);
     }
 
     private static function runInTransaction(callable $callback): mixed

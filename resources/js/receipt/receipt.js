@@ -183,6 +183,13 @@ function initReceiptVoucherPage() {
             unpostBtn.disabled = !hasData || !isPosted || !isView;
         }
 
+        /* ═══ زر حذف السند المحمّل ═══ */
+        const deleteBtn = document.getElementById('btnDeleteReceiptVoucher');
+        if (deleteBtn) {
+            deleteBtn.classList.toggle('d-none', !hasData);
+            deleteBtn.disabled = !hasData || !isView;
+        }
+
         /* ═══ زر طباعة ═══ */
         const printBtn = document.getElementById('btnPrintReceiptVoucher');
         if (printBtn) printBtn.disabled = !hasData;
@@ -1054,13 +1061,12 @@ function initReceiptVoucherPage() {
         document.getElementById('ReceiptVoucherSearchInput').value = '';
 
         document.getElementById('ReceiptVoucherSearchResults').innerHTML =
-            '<tr><td colspan="9" class="text-center text-muted py-4">جاري التحميل...</td></tr>';
+            '<tr><td colspan="8" class="text-center text-muted py-4">اكتب كلمة للبحث: رقم السند أو اسم العميل أو الصندوق.</td></tr>';
 
         searchModal.show();
 
         setTimeout(() => {
             document.getElementById('ReceiptVoucherSearchInput')?.focus();
-            performSearch();
         }, 300);
     }
 
@@ -1072,8 +1078,14 @@ function initReceiptVoucherPage() {
         const search = document.getElementById('ReceiptVoucherSearchInput').value.trim();
         const tbody = document.getElementById('ReceiptVoucherSearchResults');
 
+        // لا بحث بلا كلمة (حماية الأداء)
+        if (search === '') {
+            tbody.innerHTML = '<tr><td colspan="8" class="text-center text-muted py-4">اكتب كلمة للبحث: رقم السند أو اسم العميل أو الصندوق.</td></tr>';
+            return;
+        }
+
         tbody.innerHTML =
-            '<tr><td colspan="9" class="text-center text-muted py-4">جاري البحث...</td></tr>';
+                            '<tr><td colspan="8" class="text-center text-muted py-4">جاري البحث...</td></tr>';
 
         try {
             const response = await fetch(
@@ -1087,7 +1099,7 @@ function initReceiptVoucherPage() {
 
             if (!response.ok || !data.success || !data.rows || data.rows.length === 0) {
                 tbody.innerHTML =
-                    '<tr><td colspan="9" class="text-center text-muted py-4">لا توجد نتائج</td></tr>';
+                    '<tr><td colspan="8" class="text-center text-muted py-4">لا توجد نتائج</td></tr>';
                 return;
             }
 
@@ -1140,48 +1152,7 @@ function initReceiptVoucherPage() {
                     <td class="text-center">
                         ${statusBadge}
                     </td>
-
-                    <td class="text-center text-nowrap"
-                        data-actions-cell></td>
                 `;
-
-                const tdActions = tr.querySelector('[data-actions-cell]');
-                tdActions.addEventListener('click', e => e.stopPropagation());
-
-                if (row.isPosted) {
-                    const btnUnpost = document.createElement('button');
-                    btnUnpost.type = 'button';
-                    btnUnpost.className = 'btn btn-sm btn-outline-warning me-1';
-                    btnUnpost.innerHTML = '<i class="bi bi-arrow-counterclockwise"></i>';
-                    btnUnpost.title = 'إلغاء الترحيل';
-                    btnUnpost.addEventListener('click', async e => {
-                        e.stopPropagation();
-                        await quickUnpost(row.id);
-                    });
-                    tdActions.appendChild(btnUnpost);
-                } else {
-                    const btnPost = document.createElement('button');
-                    btnPost.type = 'button';
-                    btnPost.className = 'btn btn-sm btn-outline-success me-1';
-                    btnPost.innerHTML = '<i class="bi bi-check2-circle"></i>';
-                    btnPost.title = 'ترحيل';
-                    btnPost.addEventListener('click', async e => {
-                        e.stopPropagation();
-                        await quickPost(row.id);
-                    });
-                    tdActions.appendChild(btnPost);
-                }
-
-                const btnDelete = document.createElement('button');
-                btnDelete.type = 'button';
-                btnDelete.className = 'btn btn-sm btn-outline-danger';
-                btnDelete.innerHTML = '<i class="bi bi-trash"></i>';
-                btnDelete.title = 'حذف السند نهائياً';
-                btnDelete.addEventListener('click', async e => {
-                    e.stopPropagation();
-                    await deleteReceiptVoucher(row.id, row.voucherNumber);
-                });
-                tdActions.appendChild(btnDelete);
 
                 tr.addEventListener('click', () => {
                     loadVoucher(row.id);
@@ -1465,6 +1436,15 @@ function initReceiptVoucherPage() {
 
     document.getElementById('btnUnpostReceiptVoucher')
         ?.addEventListener('click', unpostVoucher);
+
+    document.getElementById('btnDeleteReceiptVoucher')
+        ?.addEventListener('click', async () => {
+            const numEl = document.getElementById('ReceiptVoucherNumber');
+            const id = numEl?.dataset?.id;
+            if (!id) return;
+            await deleteReceiptVoucher(id, numEl?.value || '');
+            updateActionButtons('view', false, false);
+        });
 
     // ═══════════════════════════════════════════════════════════
     // INITIALIZE

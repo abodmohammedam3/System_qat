@@ -82,10 +82,40 @@ class TrialBalanceReport implements Report
         $dateFrom = (string) ($filters['date_from'] ?? '');
         $dateTo   = (string) ($filters['date_to'] ?? '');
 
-        // ── 1) الأرصدة الافتتاحية (كل ما قبل تاريخ البداية) ──
+        // ── 1) الأرصدة الافتتاحية: من آخر لقطة إقفال + الحركة بعدها (المرحلة 5)
+        //    بلا لقطة إقفال: كل ما قبل تاريخ البداية (السلوك السابق).
         $opening = [];
+        $closingBoundary = $dateFrom !== ''
+            ? app(\App\Services\Accounting\PeriodClosingService::class)->reportBoundary($dateFrom)
+            : null;
 
-        if ($dateFrom !== '') {
+        if ($closingBoundary) {
+            foreach ($closingBoundary['balances'] as $accId => $b) {
+                $opening[(int) $accId] = ['d' => (float) $b['d'], 'c' => (float) $b['c']];
+            }
+
+            // الحركة بعد نهاية الفترة المقفلة وقبل بداية التقرير (بلا القيد الافتتاحي لتجنب التكرار)
+            $rows = JournalEntryLine::query()
+                ->join('journal_entries as je', 'je.entryID', '=', 'journal_entry_lines.entryID')
+                ->where('je.entryDate', '>', $closingBoundary['period_end'])
+                ->where('je.entryDate', '<', $dateFrom)
+                ->where(function ($q) {
+                    $q->whereNull('je.docType')->orWhere('je.docType', '<>', 'fiscal_opening');
+                })
+                ->groupBy('journal_entry_lines.accountID')
+                ->selectRaw('journal_entry_lines.accountID as accountID')
+                ->selectRaw('COALESCE(SUM(journal_entry_lines.localDebit), 0) as d')
+                ->selectRaw('COALESCE(SUM(journal_entry_lines.localCredit), 0) as c')
+                ->get();
+
+            foreach ($rows as $r) {
+                $accId = (int) $r->accountID;
+                $opening[$accId] = [
+                    'd' => round((float) ($opening[$accId]['d'] ?? 0) + (float) $r->d, 2),
+                    'c' => round((float) ($opening[$accId]['c'] ?? 0) + (float) $r->c, 2),
+                ];
+            }
+        } elseif ($dateFrom !== '') {
             $rows = JournalEntryLine::query()
                 ->join('journal_entries as je', 'je.entryID', '=', 'journal_entry_lines.entryID')
                 ->where('je.entryDate', '<', $dateFrom)
@@ -115,6 +145,13 @@ class TrialBalanceReport implements Report
             ->selectRaw('COALESCE(SUM(journal_entry_lines.localDebit), 0) as debit')
             ->selectRaw('COALESCE(SUM(journal_entry_lines.localCredit), 0) as credit')
             ->groupBy('ca.accountID', 'ca.accCode', 'ca.accName');
+
+        if ($closingBoundary) {
+            $query->where('je.entryDate', '>', $closingBoundary['period_end']);
+            $query->where(function ($q) {
+                $q->whereNull('je.docType')->orWhere('je.docType', '<>', 'fiscal_opening');
+            });
+        }
 
         if ($dateFrom !== '') {
             $query->where('je.entryDate', '>=', $dateFrom);

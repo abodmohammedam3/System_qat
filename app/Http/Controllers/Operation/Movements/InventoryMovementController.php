@@ -34,6 +34,14 @@ class InventoryMovementController extends Controller
         $dateFrom       = $request->input('date_from');
         $dateTo         = $request->input('date_to');
 
+        // لا نتائج بلا فلتر بحث (حماية الأداء)
+        if ($search === '' && empty($warehouseId) && empty($movementType) && empty($dateFrom) && empty($dateTo)) {
+            return response()->json([
+                'data' => [],
+                'meta' => ['requires_filter' => true, 'message' => 'أدخل فلتر بحث واحدًا على الأقل (كلمة، مخزن، نوع حركة، أو تاريخ).'],
+            ]);
+        }
+
         $query = InventoryMovement::query()
             ->with('warehouse')
             ->orderByDesc('movement_id');
@@ -51,7 +59,7 @@ class InventoryMovementController extends Controller
         if (!empty($dateFrom))        $query->where('movement_date', '>=', $dateFrom);
         if (!empty($dateTo))          $query->where('movement_date', '<=', $dateTo);
 
-        $movements = $query->limit(200)->get()->map(function ($m) {
+        $movements = $query->limit(100)->get()->map(function ($m) {
             return [
                 'movement_id'      => $m->movement_id,
                 'display_id'       => $m->display_id,
@@ -67,7 +75,7 @@ class InventoryMovementController extends Controller
             ];
         });
 
-        return response()->json(['data' => $movements]);
+        return response()->json(['data' => $movements, 'meta' => ['limit' => 100]]);
     }
 
     public function show($id)

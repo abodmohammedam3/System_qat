@@ -123,9 +123,6 @@
                                     الحالة
                                 </th>
 
-                                <th style="min-width: 100px;">
-                                    إجراءات
-                                </th>
 
                             </tr>
 
@@ -137,10 +134,10 @@
                             <tr>
 
                                 <td
-                                    colspan="9"
+                                    colspan="8"
                                     class="text-center text-muted py-4"
                                 >
-                                    ابحث عن سند قبض
+                                    اكتب كلمة للبحث: رقم السند أو اسم العميل أو الصندوق.
                                 </td>
 
                             </tr>

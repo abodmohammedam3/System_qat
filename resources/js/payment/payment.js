@@ -221,6 +221,12 @@ function initPaymentVoucherPage() {
             unpostBtn.disabled = !hasData || !isPosted || !isView;
         }
 
+        const deleteBtn = document.getElementById('btnDeletePaymentVoucher');
+        if (deleteBtn) {
+            deleteBtn.classList.toggle('d-none', !hasData);
+            deleteBtn.disabled = !hasData || !isView;
+        }
+
         const printBtn = document.getElementById('btnPrintPaymentVoucher');
         if (printBtn) printBtn.disabled = !hasData;
     }
@@ -1146,13 +1152,12 @@ function initPaymentVoucherPage() {
         document.getElementById('PaymentVoucherSearchInput').value = '';
 
         document.getElementById('PaymentVoucherSearchResults').innerHTML =
-            '<tr><td colspan="9" class="text-center text-muted py-4">جاري التحميل...</td></tr>';
+            '<tr><td colspan="8" class="text-center text-muted py-4">اكتب كلمة للبحث: رقم السند أو المستفيد أو الصندوق/البنك.</td></tr>';
 
         searchModal.show();
 
         setTimeout(() => {
             document.getElementById('PaymentVoucherSearchInput')?.focus();
-            performSearch();
         }, 300);
     }
 
@@ -1164,8 +1169,14 @@ function initPaymentVoucherPage() {
         const search = document.getElementById('PaymentVoucherSearchInput').value.trim();
         const tbody = document.getElementById('PaymentVoucherSearchResults');
 
+        // لا بحث بلا كلمة (حماية الأداء)
+        if (search === '') {
+            tbody.innerHTML = '<tr><td colspan="8" class="text-center text-muted py-4">اكتب كلمة للبحث: رقم السند أو المستفيد أو الصندوق/البنك.</td></tr>';
+            return;
+        }
+
         tbody.innerHTML =
-            '<tr><td colspan="9" class="text-center text-muted py-4">جاري البحث...</td></tr>';
+            '<tr><td colspan="8" class="text-center text-muted py-4">جاري البحث...</td></tr>';
 
         try {
             const response = await fetch(
@@ -1181,7 +1192,7 @@ function initPaymentVoucherPage() {
 
             if (!response.ok || !data.success || rows.length === 0) {
                 tbody.innerHTML =
-                    '<tr><td colspan="9" class="text-center text-muted py-4">لا توجد نتائج</td></tr>';
+                    '<tr><td colspan="8" class="text-center text-muted py-4">لا توجد نتائج</td></tr>';
                 return;
             }
 
@@ -1236,48 +1247,7 @@ function initPaymentVoucherPage() {
                     <td class="text-center">
                         ${statusBadge}
                     </td>
-
-                    <td class="text-center text-nowrap"
-                        data-actions-cell></td>
                 `;
-
-                const tdActions = tr.querySelector('[data-actions-cell]');
-                tdActions.addEventListener('click', e => e.stopPropagation());
-
-                if (row.isPosted) {
-                    const btnUnpost = document.createElement('button');
-                    btnUnpost.type = 'button';
-                    btnUnpost.className = 'btn btn-sm btn-outline-warning me-1';
-                    btnUnpost.innerHTML = '<i class="bi bi-arrow-counterclockwise"></i>';
-                    btnUnpost.title = 'إلغاء الترحيل';
-                    btnUnpost.addEventListener('click', async e => {
-                        e.stopPropagation();
-                        await quickUnpost(voucherId);
-                    });
-                    tdActions.appendChild(btnUnpost);
-                } else {
-                    const btnPost = document.createElement('button');
-                    btnPost.type = 'button';
-                    btnPost.className = 'btn btn-sm btn-outline-success me-1';
-                    btnPost.innerHTML = '<i class="bi bi-check2-circle"></i>';
-                    btnPost.title = 'ترحيل';
-                    btnPost.addEventListener('click', async e => {
-                        e.stopPropagation();
-                        await quickPost(voucherId);
-                    });
-                    tdActions.appendChild(btnPost);
-                }
-
-                const btnDelete = document.createElement('button');
-                btnDelete.type = 'button';
-                btnDelete.className = 'btn btn-sm btn-outline-danger';
-                btnDelete.innerHTML = '<i class="bi bi-trash"></i>';
-                btnDelete.title = 'حذف السند نهائياً';
-                btnDelete.addEventListener('click', async e => {
-                    e.stopPropagation();
-                    await deletePaymentVoucher(voucherId, row.voucherNumber);
-                });
-                tdActions.appendChild(btnDelete);
 
                 tr.addEventListener('click', () => {
                     loadVoucher(voucherId);
@@ -1576,6 +1546,15 @@ function initPaymentVoucherPage() {
 
     document.getElementById('btnUnpostPaymentVoucher')
         ?.addEventListener('click', unpostVoucher);
+
+    document.getElementById('btnDeletePaymentVoucher')
+        ?.addEventListener('click', async () => {
+            const numEl = document.getElementById('PaymentVoucherNumber');
+            const id = numEl?.dataset?.id;
+            if (!id) return;
+            await deletePaymentVoucher(id, numEl?.value || '');
+            updateActionButtons('view', false, false);
+        });
 
     // ═══════════════════════════════════════════════════════════
     // INITIALIZE

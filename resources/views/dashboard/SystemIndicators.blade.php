@@ -24,7 +24,7 @@
                                 class="mb-0"
                                 id="salesInvoicesCount">
 
-                                0
+                                —
 
                             </h3>
 
@@ -69,7 +69,7 @@
                                 class="mb-0"
                                 id="purchaseInvoicesCount">
 
-                                0
+                                —
 
                             </h3>
 
@@ -114,7 +114,7 @@
                                 class="mb-0"
                                 id="customersCount">
 
-                                0
+                                —
 
                             </h3>
 
@@ -158,7 +158,7 @@
                                 class="mb-0"
                                 id="suppliersCount">
 
-                                0
+                                —
 
                             </h3>
 

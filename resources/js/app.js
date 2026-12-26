@@ -24,6 +24,8 @@ import './shared/state';
 import './shared/modals';
 import './shared/app-confirm';   // ← ✅ هنا في app.js فقط
 import './shared/navigation-guard'; // ← ✅ حارس التنقّل عند وجود بيانات غير محفوظة
+import './shared/numeric-input';  // ← مكوّن الإدخال الرقمي الموحّد (إصلاح صفر البداية)
+import './shared/shortcuts';      // ← اختصارات لوحة المفاتيح (F1/F4/Esc)
 
 // ─── نظام التنبيهات ───
 import './system';

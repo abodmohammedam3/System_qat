@@ -1,6 +1,6 @@
 @extends('layouts.app')
 
-@section('title', 'سندات القبض | نظام ERP')
+@section('title', 'سندات القبض | نظام إدارة المخزون')
 
 @section('content')
 
@@ -136,6 +136,17 @@
         >
             <i class="bi bi-arrow-counterclockwise"></i>
             إلغاء الترحيل
+        </button>
+
+        {{-- حذف السند المحمّل --}}
+        <button
+            type="button"
+            class="btn btn-danger d-none"
+            id="btnDeleteReceiptVoucher"
+            disabled
+        >
+            <i class="bi bi-trash"></i>
+            حذف
         </button>
 
         {{-- طباعة --}}

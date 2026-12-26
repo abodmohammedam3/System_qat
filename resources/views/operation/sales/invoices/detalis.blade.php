@@ -201,6 +201,18 @@
         إلغاء الترحيل
     </button>
 
+    <!-- زر الحذف: يظهر عند تحميل فاتورة على الشاشة -->
+    <button
+        type="button"
+        class="btn btn-danger d-none"
+        id="btnDeleteSalesInvoice"
+        onclick="deleteCurrentSalesInvoice()"
+        disabled
+    >
+        <i class="bi bi-trash"></i>
+        حذف
+    </button>
+
     <button
         type="button"
         class="btn btn-warning"

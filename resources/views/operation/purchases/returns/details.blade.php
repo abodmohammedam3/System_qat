@@ -187,6 +187,17 @@
 
     <button
         type="button"
+        class="btn btn-danger d-none"
+        id="btnDeletePurchaseReturn"
+        onclick="deleteCurrentPurchaseReturn()"
+        disabled
+    >
+        <i class="bi bi-trash"></i>
+        حذف
+    </button>
+
+    <button
+        type="button"
         class="btn btn-warning"
         id="btnEditPurchaseReturn"
         onclick="editPurchaseReturn()"

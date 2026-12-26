@@ -55,13 +55,12 @@
                                 <th class="bg-light" style="width: 8%;">العملة</th>
                                 <th class="bg-light" style="width: 10%;">طريقة الدفع</th>
                                 <th class="bg-light" style="width: 8%;">الحالة</th>
-                                <th class="bg-light" style="width: 12%;">إجراءات</th>
                             </tr>
                         </thead>
                         <tbody id="PaymentVoucherSearchResults">
                             <tr>
-                                <td colspan="9" class="text-center text-muted py-4">
-                                    ابحث عن سند صرف
+                                <td colspan="8" class="text-center text-muted py-4">
+                                    اكتب كلمة للبحث: رقم السند أو المستفيد أو الصندوق/البنك.
                                 </td>
                             </tr>
                         </tbody>

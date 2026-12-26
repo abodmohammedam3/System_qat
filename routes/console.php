@@ -5,7 +5,7 @@ use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Schedule;
 
 // ============================================================
-// مهام الصيانة الدورية لـ ERP_Q
+// مهام الصيانة الدورية للنظام
 // تُطلق تلقائياً عبر: Task Scheduler → php artisan schedule:run (كل دقيقة)
 // ============================================================
 

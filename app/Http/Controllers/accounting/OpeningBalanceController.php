@@ -131,7 +131,7 @@ class OpeningBalanceController extends Controller
             'typeLabel'          => $typeLabels[$type] ?? 'الأرصدة',
             'typeCode'           => $type,
             'systemCurrencyCode' => $systemCurrency->coinsCode ?? '',
-            'companyName'        => config('app.name', 'نظام ERP'),
+            'companyName'        => config('app.name', 'نظام إدارة المخزون'),
             'userName'           => auth()->user()->name ?? '—',
             'printDate'          => now(),
         ]);
