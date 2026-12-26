@@ -8,6 +8,7 @@ use App\Models\Inventory\InventoryMovementDetail;
 use App\Models\Inventory\Stock;
 use App\Models\Purchases\PurchaseInvoice;
 use App\Models\Purchases\PurchaseInvoiceDetail;
+use App\Services\AccountBalanceService;
 use App\Services\JournalEntryService;
 use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Support\Facades\Cache;
@@ -324,6 +325,8 @@ class PurchaseInvoiceService
     {
         $invoice->loadMissing(['details', 'supplierAccount']);
 
+        $this->assertCashPaymentAllowed($invoice);
+
         $this->syncInventoryMovement($invoice);
         $entryId = $this->syncAccountingEntry($invoice);
 
@@ -333,6 +336,34 @@ class PurchaseInvoiceService
         $invoice->posted_by  = auth()->id();
         $invoice->updated_by = auth()->id();
         $invoice->save();
+    }
+
+    /**
+     * حارس الدفع النقدي: لا يُرحَّل صرف من الصندوق/البنك بمبلغ أكبر من رصيده المتاح.
+     * المبلغ المخصوم من حساب الدفع هو قيمة البضاعة فقط (المصاريف الإضافية
+     * تُسجَّل على حساب المصاريف المستحقة).
+     */
+    private function assertCashPaymentAllowed(PurchaseInvoice $invoice): void
+    {
+        if ((int) $invoice->payment_method === PurchaseInvoice::PAYMENT_CREDIT) {
+            return;
+        }
+
+        $paymentAccountId = (int) $invoice->payment_account_id;
+
+        if ($paymentAccountId <= 0) {
+            return; // يُرفض لاحقًا في syncAccountingEntry برسالة «حساب الدفع غير محدد»
+        }
+
+        $rate = (float) ($invoice->exchange_rate ?: 1);
+        $itemsNet = (float) $invoice->items_total - (float) $invoice->discount_total;
+
+        AccountBalanceService::assertSufficientBalance(
+            $paymentAccountId,
+            $itemsNet,
+            $rate,
+            'فاتورة الشراء رقم ' . $invoice->invoice_number
+        );
     }
 
     private function unpostInternal(PurchaseInvoice $invoice): void

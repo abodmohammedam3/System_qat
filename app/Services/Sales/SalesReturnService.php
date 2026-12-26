@@ -11,6 +11,7 @@ use App\Models\Sales\SalesReturn;
 use App\Models\Sales\SalesReturnDetail;
 use App\Models\Sales\SalesInvoice;
 use App\Models\Sales\SalesInvoiceDetail;
+use App\Services\AccountBalanceService;
 use App\Services\Inventory\InventoryService;
 use App\Services\JournalEntryService;
 use Illuminate\Contracts\Cache\LockTimeoutException;
@@ -228,6 +229,8 @@ class SalesReturnService
     {
         $salesReturn->loadMissing(['details', 'customerAccount']);
 
+        $this->assertCashRefundAllowed($salesReturn);
+
         $this->syncInventoryMovement($salesReturn);
         $entryId = $this->syncAccountingEntry($salesReturn);
 
@@ -237,6 +240,30 @@ class SalesReturnService
         $salesReturn->posted_by  = auth()->id();
         $salesReturn->updated_by = auth()->id();
         $salesReturn->save();
+    }
+
+    /**
+     * حارس الاسترداد النقدي: لا يُرحَّل رد مبلغ للعميل من الصندوق/البنك
+     * بمبلغ أكبر من رصيده المتاح.
+     */
+    private function assertCashRefundAllowed(SalesReturn $salesReturn): void
+    {
+        if ((int) $salesReturn->payment_method === SalesReturn::PAYMENT_CREDIT) {
+            return;
+        }
+
+        $paymentAccountId = (int) $salesReturn->payment_account_id;
+
+        if ($paymentAccountId <= 0) {
+            return; // يُرفض لاحقًا في syncAccountingEntry برسالة «حساب العميل/الدفع غير محدد»
+        }
+
+        AccountBalanceService::assertSufficientBalance(
+            $paymentAccountId,
+            (float) $salesReturn->total_in_return_currency,
+            (float) ($salesReturn->exchange_rate ?: 1),
+            'مرتجع البيع رقم ' . $salesReturn->return_number
+        );
     }
 
     private function unpostInternal(SalesReturn $salesReturn): void

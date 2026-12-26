@@ -651,6 +651,59 @@ class AccountBalanceService
     }
 
     // =========================================================
+    // PAYMENT BALANCE GUARD
+    // =========================================================
+
+    /**
+     * حارس رصيد الدفع (صندوق/بنك).
+     * يمنع أي مستند يصرف من حساب دفع بمبلغ أكبر من رصيده المتاح.
+     *
+     * @param  int    $accountID    حساب الدفع (صندوق أو بنك)
+     * @param  float  $amount       المبلغ بعملة المستند
+     * @param  float  $exchangeRate سعر صرف المستند
+     * @param  string $documentLabel وصف المستند للرسالة
+     *
+     * @throws RuntimeException
+     */
+    public static function assertSufficientBalance(
+        int $accountID,
+        float $amount,
+        float $exchangeRate = 1.0,
+        string $documentLabel = 'المستند'
+    ): void {
+        if ($accountID <= 0 || $amount <= 0) {
+            return;
+        }
+
+        $rate = $exchangeRate > 0 ? $exchangeRate : 1.0;
+        $localAmount = round($amount * $rate, 6);
+
+        if ($localAmount <= 0.01) {
+            return;
+        }
+
+        $available = self::getAvailableBalanceForPayment($accountID);
+
+        if ($localAmount > $available + 0.01) {
+            $accountName = trim((string) (
+                CharAccount::query()
+                    ->where('accountID', $accountID)
+                    ->value('accName') ?? ''
+            ));
+
+            $label = $accountName !== '' ? ' (' . $accountName . ')' : '';
+
+            throw new RuntimeException(sprintf(
+                'رصيد حساب الدفع%s غير كافٍ لـ %s. المتاح: %s — المطلوب: %s',
+                $label,
+                $documentLabel,
+                number_format($available, 2),
+                number_format($localAmount, 2)
+            ));
+        }
+    }
+
+    // =========================================================
     // AVAILABLE PAYMENT BALANCE
     // =========================================================
 
