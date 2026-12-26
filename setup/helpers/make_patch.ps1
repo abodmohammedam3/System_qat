@@ -232,6 +232,18 @@ if ($shouldAutoBump) {
         }
         Write-Utf8NoBom -Path $releaseCfgPath -Content $rcText
     }
+    # Refresh SHA-256 and size for VERSION and setup/release_config.ini if already queued for staging,
+    # because auto-bump modified them after initial diff hashing.
+    foreach ($entry in $fileEntries) {
+        $el = $entry.path.ToLowerInvariant()
+        if ($el -eq "version" -or $el -eq "setup/release_config.ini") {
+            $fp = $stageFiles[$entry.path]
+            if ($fp -and (Test-Path -LiteralPath $fp -PathType Leaf)) {
+                $entry.sha256 = Get-Sha256Hex -Path $fp
+                $entry.size = [int64](Get-Item -LiteralPath $fp).Length
+            }
+        }
+    }
     Write-Output "[AUTO-VERSION] Bumped $oldVersion -> $Version (build $Build) in VERSION and setup\release_config.ini"
 }
 if ($skipped.Count -gt 0) {
