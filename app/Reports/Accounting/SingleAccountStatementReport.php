@@ -46,6 +46,7 @@ class SingleAccountStatementReport implements Report
         return [
             [
                 'key'    => 'account_id',
+                'required' => true,
                 'label'  => 'الحساب',
                 'type'   => 'account',
                 'source' => 'accounts',
@@ -53,12 +54,14 @@ class SingleAccountStatementReport implements Report
             ],
             [
                 'key'   => 'date_from',
+                'required' => true,
                 'label' => 'من تاريخ',
                 'type'  => 'date',
                 'col'   => 'col-md-3',
             ],
             [
                 'key'   => 'date_to',
+                'required' => true,
                 'label' => 'إلى تاريخ',
                 'type'  => 'date',
                 'col'   => 'col-md-3',

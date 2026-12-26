@@ -3,6 +3,7 @@
 namespace Tests\Feature\Reports;
 
 use App\Models\Purchases\PurchaseInvoice;
+use App\Reports\ReportEngine;
 use App\Reports\ReportRegistry;
 use App\Services\Purchases\PurchaseInvoiceService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -134,7 +135,7 @@ class DistributionReportsTest extends TestCase
 
     public function test_remaining_report_shows_available_per_batch_and_filters(): void
     {
-        $res = $this->getJson('/reports/data/distribution-remaining')->assertOk();
+        $res = $this->getJson('/reports/data/distribution-remaining?date_from=2026-12-01&date_to=2026-12-31')->assertOk();
 
         $rows = collect($res->json('rows'))->keyBy('purchase_invoice');
 
@@ -154,12 +155,12 @@ class DistributionReportsTest extends TestCase
         $this->assertCount(2, $res->json('rows'));
 
         // فلتر المورد
-        $bySupplier = $this->getJson('/reports/data/distribution-remaining?supplier_account=' . $this->supplierBId)->assertOk();
+        $bySupplier = $this->getJson('/reports/data/distribution-remaining?date_from=2026-12-01&date_to=2026-12-31&supplier_account=' . $this->supplierBId)->assertOk();
         $this->assertCount(1, $bySupplier->json('rows'));
         $this->assertEquals('مورد ثاني', $bySupplier->json('rows.0.supplier'));
 
         // فلتر الصنف
-        $byItem = $this->getJson('/reports/data/distribution-remaining?item_id=' . $this->itemId)->assertOk();
+        $byItem = $this->getJson('/reports/data/distribution-remaining?date_from=2026-12-01&date_to=2026-12-31&item_id=' . $this->itemId)->assertOk();
         $this->assertCount(2, $byItem->json('rows'));
 
         // فلتر التاريخ خارج الفترة
@@ -173,7 +174,7 @@ class DistributionReportsTest extends TestCase
 
     public function test_distribution_invoices_report_lists_issued_invoices_with_filters(): void
     {
-        $res = $this->getJson('/reports/data/distribution-invoices')->assertOk();
+        $res = $this->getJson('/reports/data/distribution-invoices?date_from=2026-12-01&date_to=2026-12-31')->assertOk();
 
         $this->assertCount(1, $res->json('rows'));
         $row = $res->json('rows.0');
@@ -188,11 +189,11 @@ class DistributionReportsTest extends TestCase
         $this->assertEqualsWithDelta(3500.0, (float) $row['total_base'], 0.01);
 
         // فلتر العميل: عميل 2 لم تُصدر له فاتورة
-        $otherCustomer = $this->getJson('/reports/data/distribution-invoices?customer_id=' . $this->customerAccountIds[2])->assertOk();
+        $otherCustomer = $this->getJson('/reports/data/distribution-invoices?date_from=2026-12-01&date_to=2026-12-31&customer_id=' . $this->customerAccountIds[2])->assertOk();
         $this->assertCount(0, $otherCustomer->json('rows'));
 
         // فلتر طريقة الدفع: نقدي لا يوجد
-        $cash = $this->getJson('/reports/data/distribution-invoices?payment_method=2')->assertOk();
+        $cash = $this->getJson('/reports/data/distribution-invoices?date_from=2026-12-01&date_to=2026-12-31&payment_method=2')->assertOk();
         $this->assertCount(0, $cash->json('rows'));
 
         // فلتر التاريخ خارج الفترة
@@ -206,7 +207,7 @@ class DistributionReportsTest extends TestCase
 
     public function test_distribution_profit_report_groups_by_customer(): void
     {
-        $res = $this->getJson('/reports/data/distribution-profit')->assertOk();
+        $res = $this->getJson('/reports/data/distribution-profit?date_from=2026-12-01&date_to=2026-12-31')->assertOk();
 
         $rows = collect($res->json('rows'))->keyBy('customer_name');
 
@@ -233,13 +234,52 @@ class DistributionReportsTest extends TestCase
         $this->assertEqualsWithDelta(5000.0, (float) $res->json('totals.profit_base'), 0.01);
 
         // فلتر العميل
-        $onlyC1 = $this->getJson('/reports/data/distribution-profit?customer_account=' . $this->customerAccountIds[1])->assertOk();
+        $onlyC1 = $this->getJson('/reports/data/distribution-profit?date_from=2026-12-01&date_to=2026-12-31&customer_account=' . $this->customerAccountIds[1])->assertOk();
         $this->assertCount(1, $onlyC1->json('rows'));
         $this->assertEquals('عميل 1', $onlyC1->json('rows.0.customer_name'));
     }
 
     // =========================================================
-    // 4) التسجيل في مركز التقارير
+    // 4) تقرير تتبع المصدر: فلتر نوع التوزيع
+    // =========================================================
+
+    public function test_source_trace_report_filters_by_distribution_type(): void
+    {
+        $all = $this->getJson('/reports/data/source-trace?item_id=' . $this->itemId)->assertOk();
+        $allRows = $all->json('rows');
+        $this->assertNotEmpty($allRows);
+
+        $typed = $this->getJson('/reports/data/source-trace?item_id=' . $this->itemId . '&type_id=' . $this->typeId)->assertOk();
+        $this->assertCount(count($allRows), $typed->json('rows'));
+
+        $none = $this->getJson('/reports/data/source-trace?item_id=' . $this->itemId . '&type_id=999999')->assertOk();
+        $this->assertCount(0, $none->json('rows'));
+    }
+
+    // =========================================================
+    // 5) ملخص التوزيع: إجماليات كل النتائج + استعلامات مجمعة
+    // =========================================================
+
+    public function test_distribution_summary_totals_cover_all_rows_with_batched_queries(): void
+    {
+        DB::flushQueryLog();
+        DB::enableQueryLog();
+
+        $res = ReportEngine::execute('distribution-summary', [
+            'date_from' => '2026-12-01',
+            'date_to'   => '2026-12-31',
+        ]);
+
+        $queries = count(DB::getQueryLog());
+        DB::disableQueryLog();
+
+        $this->assertCount(3, $res['rows']);
+        $this->assertEqualsWithDelta(8000.0, (float) $res['totals']['total_base'], 0.01);
+        $this->assertLessThan(20, $queries, 'ملخص التوزيع يجب أن يستخدم استعلامات مجمعة لا N+1');
+    }
+
+    // =========================================================
+    // 6) التسجيل في مركز التقارير
     // =========================================================
 
     public function test_new_reports_are_registered_for_report_center(): void

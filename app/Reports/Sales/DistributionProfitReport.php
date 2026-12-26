@@ -3,6 +3,7 @@
 namespace App\Reports\Sales;
 
 use App\Reports\Contracts\Report;
+use App\Support\Money;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -56,12 +57,14 @@ class DistributionProfitReport implements Report
             ],
             [
                 'key'   => 'date_from',
+                'required' => true,
                 'label' => 'من تاريخ',
                 'type'  => 'date',
                 'col'   => 'col-md-4',
             ],
             [
                 'key'   => 'date_to',
+                'required' => true,
                 'label' => 'إلى تاريخ',
                 'type'  => 'date',
                 'col'   => 'col-md-4',
@@ -75,11 +78,11 @@ class DistributionProfitReport implements Report
             ['key' => 'customer_name',         'label' => 'العميل',                 'type' => 'text'],
             ['key' => 'lines_count',           'label' => 'عدد السطور',             'type' => 'number'],
             ['key' => 'invoiced_lines',        'label' => 'سطور مفوترة',            'type' => 'number'],
-            ['key' => 'sale_base',             'label' => 'إجمالي البيع (أساس)',    'type' => 'money', 'footer' => 'sum', 'color' => 'green'],
-            ['key' => 'cost_base',             'label' => 'إجمالي التكلفة (أساس)',  'type' => 'money', 'footer' => 'sum'],
-            ['key' => 'profit_base',           'label' => 'الربح (أساس)',           'type' => 'money', 'footer' => 'sum', 'color' => 'green'],
-            ['key' => 'invoiced_sale_base',    'label' => 'بيع مفوتر (أساس)',       'type' => 'money', 'footer' => 'sum'],
-            ['key' => 'uninvoiced_sale_base',  'label' => 'بيع غير مفوتر (أساس)',   'type' => 'money', 'footer' => 'sum'],
+            ['key' => 'sale_base',             'label' => 'إجمالي البيع (' . Money::systemCode() . ')',    'type' => 'money', 'footer' => 'sum', 'color' => 'green'],
+            ['key' => 'cost_base',             'label' => 'إجمالي التكلفة (' . Money::systemCode() . ')',  'type' => 'money', 'footer' => 'sum'],
+            ['key' => 'profit_base',           'label' => 'الربح (' . Money::systemCode() . ')',           'type' => 'money', 'footer' => 'sum', 'color' => 'green'],
+            ['key' => 'invoiced_sale_base',    'label' => 'بيع مفوتر (' . Money::systemCode() . ')',       'type' => 'money', 'footer' => 'sum'],
+            ['key' => 'uninvoiced_sale_base',  'label' => 'بيع غير مفوتر (' . Money::systemCode() . ')',   'type' => 'money', 'footer' => 'sum'],
         ];
     }
 

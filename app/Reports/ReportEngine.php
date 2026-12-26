@@ -3,6 +3,7 @@
 namespace App\Reports;
 
 use App\Reports\Contracts\Report;
+use Illuminate\Support\Facades\DB;
 use InvalidArgumentException;
 
 /**
@@ -10,6 +11,7 @@ use InvalidArgumentException;
  *
  * المسؤوليات:
  *  - التحقق من الفلاتر الواردة (فقط المفاتيح المصرّح بها في تعريف التقرير).
+ *  - فرض قاعدة: لا بيانات قبل إدخال الفلاتر الإلزامية (required).
  *  - تنفيذ التقرير عبر العقد الموحّد.
  *  - توحيد شكل الإرجاع: rows + totals + columns + pagination.
  */
@@ -38,6 +40,21 @@ class ReportEngine
         }
         $filters = self::sanitizeFilters($report, $rawFilters);
 
+        // قاعدة: لا بيانات قبل إدخال الفلاتر الإلزامية
+        $missing = self::missingRequiredFilters($report, $filters);
+        if ($missing !== []) {
+            return [
+                'rows'    => [],
+                'totals'  => [],
+                'columns' => $report->columns(),
+                'meta'    => [
+                    'requires_filters' => true,
+                    'missing_filters'  => $missing,
+                    'message'          => 'حدّد الفلاتر المطلوبة أولاً: ' . implode('، ', $missing),
+                ],
+            ];
+        }
+
         // B1: الطباعة/التصدير يشملان كل الصفوف — نسقط page ونفعّل _all
         // داخل الفلاتر بعد التنظيف (لأنه مفتاح مخفي لا يحتاج إعلاناً في تعريف التقرير)
         if ($all) {
@@ -47,13 +64,119 @@ class ReportEngine
 
         $result = $report->run($filters);
 
+        $meta = $result['meta'] ?? [];
+        $meta['filter_display'] = self::describeFilters($report, $filters);
+
         return [
             'rows'     => $result['rows'] ?? [],
             'totals'   => $result['totals'] ?? [],
             // التقرير قد يعدّل أعمدته ديناميكياً حسب الفلاتر
             'columns'  => $result['meta']['columns'] ?? $report->columns(),
-            'meta'     => $result['meta'] ?? [],
+            'meta'     => $meta,
         ];
+    }
+
+    /**
+     * أسماء الفلاتر الإلزامية الغائبة (أو الفارغة).
+     *
+     * @param  array<string, mixed> $filters
+     * @return list<string>
+     */
+    private static function missingRequiredFilters(Report $report, array $filters): array
+    {
+        $missing = [];
+
+        foreach ($report->filters() as $filter) {
+            if (empty($filter['required']) || ! empty($filter['hidden'])) {
+                continue;
+            }
+
+            $key = $filter['key'] ?? null;
+            if (! $key) {
+                continue;
+            }
+
+            $value = $filters[$key] ?? null;
+
+            if ($value === null || $value === '' || $value === '0' || $value === 0) {
+                $missing[] = (string) ($filter['label'] ?? $key);
+            }
+        }
+
+        return $missing;
+    }
+
+    /**
+     * وصف مقروء للفلاتر المطبّقة (لصفحة الطباعة بدل عرض المعرّفات الرقمية).
+     *
+     * @param  array<string, mixed> $filters
+     * @return array<string, string>
+     */
+    private static function describeFilters(Report $report, array $filters): array
+    {
+        $out = [];
+
+        try {
+            foreach ($report->filters() as $filter) {
+                $key = $filter['key'] ?? null;
+                if (! $key || empty($filters[$key])) {
+                    continue;
+                }
+
+                $value = $filters[$key];
+
+                if ($key === 'account_parent' && $value === 'all') {
+                    $out[$key] = 'كل الحسابات التفصيلية';
+                    continue;
+                }
+
+                $source = $filter['source'] ?? match ($filter['type'] ?? '') {
+                    'account' => 'accounts',
+                    'item'    => 'items',
+                    'invoice' => 'purchaseInvoices',
+                    default   => '',
+                };
+
+                $out[$key] = self::describeValue($source, (string) $value);
+            }
+        } catch (\Throwable $e) {
+            // الوصف تحسين للعرض فقط — لا يُفشل التقرير
+            return [];
+        }
+
+        return $out;
+    }
+
+    private static function describeValue(string $source, string $value): string
+    {
+        return match ($source) {
+            'accounts' => (function () use ($value) {
+                $row = DB::table('characcount')
+                    ->where('accountID', (int) $value)
+                    ->first(['accCode', 'accName']);
+                return $row ? trim(($row->accCode ?? '') . ' - ' . ($row->accName ?? '')) : $value;
+            })(),
+            'items' => (string) (DB::table('items')->where('itemID', (int) $value)->value('itemName2') ?? $value),
+            'coins' => (function () use ($value) {
+                $row = DB::table('coins')->where('coinsID', (int) $value)->first(['coinsName', 'coinsCode']);
+                return $row ? trim(($row->coinsName ?? '') . ' (' . ($row->coinsCode ?? '') . ')') : $value;
+            })(),
+            'customers' => (string) (DB::table('customers')->where('CustomersID', (int) $value)->value('CustomersName2') ?? $value),
+            'suppliers' => (string) (DB::table('suppliers')->where('supID', (int) $value)->value('supName') ?? $value),
+            'voucherTypes' => match ($value) {
+                '1' => 'سندات القبض',
+                '2' => 'سندات الصرف',
+                default => $value,
+            },
+            'paymentMethodsSales', 'paymentMethodsPurchases' => match ($value) {
+                '1' => 'آجل',
+                '2' => 'نقد',
+                '3' => 'بنك / محفظة / صراف',
+                '4' => 'شبكة',
+                default => $value,
+            },
+            default => $value,
+        };
     }
 
     /**

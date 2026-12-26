@@ -200,7 +200,10 @@ class ReportResultCorrectnessTest extends TestCase
             ['entryID' => $entry2, 'accountID' => $acc2, 'localDebit' => 0.00, 'localCredit' => 2500.00],
         ]);
 
-        $result = ReportEngine::execute('trial-balance', []);
+        $result = ReportEngine::execute('trial-balance', [
+            'date_from' => '2026-01-01',
+            'date_to'   => '2026-01-31',
+        ]);
 
         $this->assertEquals(7500.00, $result['totals']['debit']);
         $this->assertEquals(7500.00, $result['totals']['credit']);
@@ -252,7 +255,10 @@ class ReportResultCorrectnessTest extends TestCase
             'localCredit' => 4000.00,
         ]);
 
-        $result = ReportEngine::execute('general-ledger', []);
+        $result = ReportEngine::execute('general-ledger', [
+            'date_from' => '2026-02-01',
+            'date_to'   => '2026-02-28',
+        ]);
 
         $sumRowsDebit = array_sum(array_column($result['rows'], 'debit'));
         $sumRowsCredit = array_sum(array_column($result['rows'], 'credit'));
@@ -432,6 +438,72 @@ class ReportResultCorrectnessTest extends TestCase
     }
 
     /**
+     * 4-ب. فلتر نوع الحركة في تقرير حركة الصنف
+     */
+    public function test_item_ledger_filters_by_movement_type(): void
+    {
+        $item = DB::table('items')->insertGetId([
+            'itemName2' => 'صنف قات',
+            'is_active' => 1,
+        ]);
+
+        $stockAcc = DB::table('characcount')->insertGetId([
+            'accCode' => '1302',
+            'accName' => 'حساب مخزن القات',
+            'isPostable' => 1,
+        ]);
+
+        $warehouseId = DB::table('stocks')->insertGetId([
+            'StockName' => 'مخزن القات',
+            'accountID' => $stockAcc,
+        ]);
+
+        $movIn = DB::table('inventory_movements')->insertGetId([
+            'display_id' => '201',
+            'movement_date' => '2026-03-01',
+            'movement_type' => 'supply',
+            'direction' => 'in',
+            'warehouse_id' => $warehouseId,
+            'total' => 2000.00,
+        ]);
+        DB::table('inventory_movement_details')->insert([
+            'movement_id' => $movIn,
+            'item_id' => $item,
+            'warehouse_id' => $warehouseId,
+            'quantity' => 100.00,
+            'unit_cost' => 20.00,
+            'total' => 2000.00,
+        ]);
+
+        $movOut = DB::table('inventory_movements')->insertGetId([
+            'display_id' => '202',
+            'movement_date' => '2026-03-05',
+            'movement_type' => 'issue',
+            'direction' => 'out',
+            'warehouse_id' => $warehouseId,
+            'total' => 600.00,
+        ]);
+        DB::table('inventory_movement_details')->insert([
+            'movement_id' => $movOut,
+            'item_id' => $item,
+            'warehouse_id' => $warehouseId,
+            'quantity' => 30.00,
+            'unit_cost' => 20.00,
+            'total' => 600.00,
+        ]);
+
+        $result = ReportEngine::execute('item-ledger', [
+            'item_id' => $item,
+            'movement_type' => 'issue',
+        ]);
+
+        $this->assertCount(1, $result['rows']);
+        $this->assertEqualsWithDelta(0.0, (float) $result['totals']['in_qty'], 0.001);
+        $this->assertEqualsWithDelta(30.0, (float) $result['totals']['out_qty'], 0.001);
+        $this->assertEqualsWithDelta(600.0, (float) $result['totals']['total'], 0.001);
+    }
+
+    /**
      * 5. test_vouchers_totals_match_source
      * Verifies that totals for receipt and payment vouchers match the sum of their source records.
      */
@@ -465,7 +537,10 @@ class ReportResultCorrectnessTest extends TestCase
             'localAmount' => 1500.00,
         ]);
 
-        $result = ReportEngine::execute('vouchers', []);
+        $result = ReportEngine::execute('vouchers', [
+            'date_from' => '2026-04-01',
+            'date_to'   => '2026-04-30',
+        ]);
 
         $this->assertEquals(5000.00, $result['totals']['local_amount']);
         $this->assertCount(2, $result['rows']);

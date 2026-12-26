@@ -46,15 +46,25 @@ class VouchersReport implements Report
         return [
             [
                 'key'   => 'date_from',
+                'required' => true,
                 'label' => 'من تاريخ',
                 'type'  => 'date',
                 'col'   => 'col-md-3',
             ],
             [
                 'key'   => 'date_to',
+                'required' => true,
                 'label' => 'إلى تاريخ',
                 'type'  => 'date',
                 'col'   => 'col-md-3',
+            ],
+            [
+                'key'    => 'account_id',
+                'label'  => 'الحساب',
+                'type'   => 'account',
+                'mode'   => 'all',
+                'source' => 'accounts',
+                'col'    => 'col-md-3',
             ],
             [
                 'key'    => 'voucher_type',
@@ -75,6 +85,7 @@ class VouchersReport implements Report
             ['key' => 'debit_account', 'label' => 'الحساب المدين',  'type' => 'text'],
             ['key' => 'credit_account','label' => 'الحساب الدائن',  'type' => 'text'],
             ['key' => 'entry_no',      'label' => 'رقم القيد',      'type' => 'text'],
+            ['key' => 'currency',      'label' => 'العملة',         'type' => 'text'],
             ['key' => 'local_amount',  'label' => 'المبلغ المحلي',  'type' => 'money', 'footer' => 'sum'],
         ];
     }
@@ -83,6 +94,7 @@ class VouchersReport implements Report
     {
         $page = max(1, (int) ($filters['page'] ?? 1));
         $type = (int) ($filters['voucher_type'] ?? 0); // 0 = الكل, 1 = قبض, 2 = صرف
+        $accountId = (int) ($filters['account_id'] ?? 0);
 
         $wants = fn (int $which): bool => $type === 0 || $type === $which;
 
@@ -97,6 +109,9 @@ class VouchersReport implements Report
                 ->selectRaw('receiptID as id')
                 ->selectRaw('voucherDate as sort_date')
                 ->selectRaw('localAmount as amount')
+                ->when($accountId > 0, fn ($q) => $q->where(function ($w) use ($accountId) {
+                    $w->where('debitAccountID', $accountId)->orWhere('creditAccountID', $accountId);
+                }))
                 ->when(!empty($filters['date_from']), fn ($q) => $q->where('voucherDate', '>=', $filters['date_from']))
                 ->when(!empty($filters['date_to']), fn ($q) => $q->where('voucherDate', '<=', $filters['date_to']));
         }
@@ -107,6 +122,9 @@ class VouchersReport implements Report
                 ->selectRaw('paymentID as id')
                 ->selectRaw('voucherDate as sort_date')
                 ->selectRaw('localAmount as amount')
+                ->when($accountId > 0, fn ($q) => $q->where(function ($w) use ($accountId) {
+                    $w->where('beneficiaryAccountID', $accountId)->orWhere('paymentAccountID', $accountId);
+                }))
                 ->when(!empty($filters['date_from']), fn ($q) => $q->where('voucherDate', '>=', $filters['date_from']))
                 ->when(!empty($filters['date_to']), fn ($q) => $q->where('voucherDate', '<=', $filters['date_to']));
         }
@@ -184,7 +202,7 @@ class VouchersReport implements Report
                 ->with([
                     'debitAccount:accountID,accCode,accName',
                     'creditAccount:accountID,accCode,accName',
-                    'currency:coinsID,coinsName',
+                    'currency:coinsID,coinsName,coinsCode',
                     'entry:entryID,entryNo',
                 ])
                 ->whereIn('receiptID', $receiptIds)
@@ -196,6 +214,7 @@ class VouchersReport implements Report
                 ->with([
                     'beneficiaryAccount:accountID,accCode,accName',
                     'paymentAccount:accountID,accCode,accName',
+                    'currency:coinsID,coinsName,coinsCode',
                     'entry:entryID,entryNo',
                 ])
                 ->whereIn('paymentID', $paymentIds)
@@ -220,6 +239,7 @@ class VouchersReport implements Report
                     'debit_account'  => $this->accountLabel($v->debitAccount),
                     'credit_account' => $this->accountLabel($v->creditAccount),
                     'entry_no'       => $v->entry ? (string) $v->entry->entryNo : '',
+                    'currency'       => (string) ($v->currency?->coinsCode ?? ''),
                     'local_amount'   => (float) $v->localAmount,
                 ];
             } else {
@@ -236,6 +256,7 @@ class VouchersReport implements Report
                     'debit_account'  => $this->accountLabel($v->beneficiaryAccount),
                     'credit_account' => $this->accountLabel($v->paymentAccount),
                     'entry_no'       => $v->entry ? (string) $v->entry->entryNo : '',
+                    'currency'       => (string) ($v->currency?->coinsCode ?? ''),
                     'local_amount'   => (float) $v->localAmount,
                 ];
             }

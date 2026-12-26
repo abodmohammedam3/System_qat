@@ -124,7 +124,7 @@ class ReportRegistryEndpointTest extends TestCase
             'discount_total' => 100.00,
         ]);
 
-        $response = $this->getJson('/reports/data/sales-invoices');
+        $response = $this->getJson('/reports/data/sales-invoices?date_from=2026-01-01&date_to=2026-12-31');
         $response->assertStatus(200);
         $response->assertJsonPath('success', true);
 
@@ -163,7 +163,7 @@ class ReportRegistryEndpointTest extends TestCase
             'total_in_base_currency' => 1800.00,
         ]);
 
-        $response = $this->getJson('/reports/data/purchase-invoices');
+        $response = $this->getJson('/reports/data/purchase-invoices?date_from=2026-01-01&date_to=2026-12-31');
         $response->assertStatus(200);
         $response->assertJsonPath('success', true);
 

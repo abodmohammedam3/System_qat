@@ -140,6 +140,12 @@ function rcBuildPrintUrl() {
 }
 
 function rcOpenPrintPreview() {
+    const def = rcActiveDef();
+    if (def && rcMissingRequiredFilters(def).length > 0) {
+        rcToast('حدّد الفلاتر المطلوبة أولاً: ' + rcMissingRequiredFilters(def).join('، '), 'danger');
+        return;
+    }
+
     const url = rcBuildPrintUrl();
     if (!url) return;
 
@@ -454,7 +460,37 @@ function rcResetFilters() {
         }
     });
 
-    rcRun(1);
+    // لا تشغيل تلقائي بعد الإعادة — نطلب من المستخدم إدخال الفلاتر
+    rcShowInitialHint();
+}
+
+/**
+ * الفلاتر الإلزامية غير المدخلة (تعريف الفلتر يحمل required: true).
+ */
+function rcMissingRequiredFilters(def) {
+    const missing = [];
+    (def?.filters || []).forEach((filter) => {
+        if (!filter.required || filter.hidden) return;
+        const element = document.getElementById(`rcf-${filter.key}`);
+        if (!element || String(element.value ?? '').trim() === '') {
+            missing.push(filter.label || filter.key);
+        }
+    });
+    return missing;
+}
+
+/**
+ * رسالة البداية: لا تُحمَّل بيانات قبل إدخال الفلاتر الإلزامية.
+ */
+function rcShowInitialHint() {
+    const def = rcActiveDef();
+    const required = (def?.filters || []).filter((f) => f.required && !f.hidden);
+
+    if (required.length > 0) {
+        rcShowMessage('حدّد الفلاتر المطلوبة أولاً (' + required.map((f) => f.label).join('، ') + ') ثم اضغط «عرض»');
+    } else {
+        rcShowMessage('اضغط «عرض» لتحميل البيانات');
+    }
 }
 
 /* ════════════════════════════════════════════════════════
@@ -498,6 +534,12 @@ function rcShowMessage(message) {
 async function rcRun(page = 1) {
     const def = rcActiveDef();
     if (!def) return;
+
+    const missing = rcMissingRequiredFilters(def);
+    if (missing.length > 0) {
+        rcShowMessage('حدّد الفلاتر المطلوبة أولاً: ' + missing.join('، '));
+        return;
+    }
 
     if (RC.controller) RC.controller.abort();
     RC.controller = new AbortController();
@@ -685,7 +727,51 @@ function rcBuildDataRow(row) {
         });
     });
 
-    return rcEl('tr', { children: tds });
+    const tr = rcEl('tr', { children: tds });
+    tr.title = 'انقر نقراً مزدوجاً لعرض التفاصيل';
+    tr.addEventListener('dblclick', () => rcOpenRowDetail(row));
+
+    return tr;
+}
+
+/**
+ * نافذة تفاصيل الصف — تُفتح بالنقر المزدوج على أي صف في الجدول.
+ */
+function rcOpenRowDetail(row) {
+    const modalEl = document.getElementById('rcRowDetailModal');
+    if (!modalEl || !row) return;
+
+    const def = rcActiveDef();
+    const title = document.getElementById('rcRowDetailTitle');
+    if (title) {
+        title.textContent = `تفاصيل الصف — ${def ? def.title : ''}`;
+    }
+
+    const tbody = rcEl('tbody');
+
+    RC.columns.forEach((column) => {
+        tbody.appendChild(rcEl('tr', {
+            children: [
+                rcEl('th', { className: 'bg-light text-start rc-detail-label', text: column.label }),
+                rcEl('td', {
+                    className: rcAlignClass(column),
+                    text: rcFormatCellText(column, row[column.key]),
+                }),
+            ],
+        }));
+    });
+
+    const table = rcEl('table', {
+        className: 'table table-sm table-bordered mb-0',
+        children: [tbody],
+    });
+
+    const body = document.getElementById('rcRowDetailBody');
+    if (body) body.replaceChildren(table);
+
+    if (window.bootstrap && window.bootstrap.Modal) {
+        window.bootstrap.Modal.getOrCreateInstance(modalEl).show();
+    }
 }
 
 function rcBuildGroupHeaderRow(acc) {
@@ -970,6 +1056,13 @@ function rcPrint() {
 function rcExport() {
     const def = rcActiveDef();
     if (!def) return;
+
+    const missing = rcMissingRequiredFilters(def);
+    if (missing.length > 0) {
+        rcToast('حدّد الفلاتر المطلوبة أولاً: ' + missing.join('، '), 'danger');
+        return;
+    }
+
     const url = rcEndpoint(RC.config.urls.export, def.key, rcCollectFilters());
     window.location.href = url;
 }
@@ -998,8 +1091,8 @@ function rcSwitchReport(key) {
 
     rcRenderHeader();
     rcRenderFilters();
-    rcShowSkeleton();
-    rcRun(1);
+    rcShowInitialHint();
+    rcLoadSources().then(() => rcHydrateSelects());
 }
 
 /* ════════════════════════════════════════════════════════
@@ -1138,8 +1231,7 @@ function rcInit() {
 
     rcRenderHeader();
     rcRenderFilters();
-    rcShowSkeleton();
-    rcRun(1);
+    rcShowInitialHint();
 
     rcLoadSources().then(() => {
         if (RC.sources && Object.keys(RC.sources).length > 0) {
@@ -1556,10 +1648,8 @@ function rcIsPickerOpen() {
 }
 
 function rcLockFilters(activeColWrapper) {
-    document.body.classList.add('rc-filter-locked');
-    document.querySelectorAll('.rc-filter-col').forEach((col) => {
-        col.classList.toggle('rc-active-col', col === activeColWrapper);
-    });
+    // أُزيل القفل الذكي: كان يعطّل بقية حقول الفلاتر أثناء الكتابة فتختفي عن المستخدم.
+    void activeColWrapper;
 }
 
 function rcUnlockFilters() {
@@ -1611,11 +1701,6 @@ function rcAttachPickerFieldEvents(textInput, hiddenId, mode) {
             return;
         }
 
-        if (e.key === 'Tab' && textInput.value.trim().length > 0) {
-            e.preventDefault();
-            return;
-        }
-
         if (e.key === 'Escape') {
             e.preventDefault();
             rcCancelPicker(hiddenId);
@@ -1628,12 +1713,6 @@ function rcAttachPickerFieldEvents(textInput, hiddenId, mode) {
         if (hidden && hidden.value) {
             const restrict = textInput.dataset.pickerRestrict || '';
             rcOpenAccountPicker(hiddenId, mode || 'all', '', restrict);
-        }
-    });
-
-    textInput.addEventListener('blur', () => {
-        if (textInput.value.length > 0 && !rcIsPickerOpen()) {
-            setTimeout(() => textInput.focus(), 0);
         }
     });
 }
@@ -1729,12 +1808,6 @@ function rcAttachInvoicePickerEvents(textInput, hiddenId) {
     });
 
     textInput.addEventListener('dblclick', () => rcOpenInvoicePicker(hiddenId));
-
-    textInput.addEventListener('blur', () => {
-        if (textInput.value.length > 0 && !RC.invPickerIsOpen) {
-            setTimeout(() => textInput.focus(), 0);
-        }
-    });
 }
 
 function rcInvoicePickerItems() {

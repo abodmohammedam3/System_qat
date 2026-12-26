@@ -2,39 +2,24 @@
 
 namespace App\Reports\Accounting;
 
-use App\Models\Accounting\PaymentVoucher;
-use App\Models\Accounting\ReceiptVoucher;
-use App\Models\Purchases\PurchaseReturn;
-use App\Models\Sales\SalesInvoice;
-use App\Models\Sales\SalesReturn;
 use App\Reports\Contracts\Report;
 use Illuminate\Support\Facades\DB;
 
 /**
- * تقرير الأرباح والخسائر — قائمة الدخل لفترة محددة.
+ * تقرير الأرباح والخسائر — قائمة الدخل للفترة.
  *
- * مصادر البيانات (من الـ Schema الفعلي — لا جداول جديدة ولا migrations):
+ * المصدر الوحيد: القيود المحاسبية المرحّلة (journal_entry_lines) بالعملة
+ * المحلية وقت الترحيل (localDebit/localCredit). لا يستخدم المستندات
+ * (فواتير/سندات) مباشرة، فلا تدخل أي مسودة غير مرحّلة.
  *
- *  1) الإيرادات: sales_invoices — ومعادلة العملة الأساسية هي نفسها
- *     الموثقة في DashboardService::salesGrandTotal():
- *       COALESCE(total_in_base_currency, (items_total - discount_total) * COALESCE(exchange_rate, 1))
- *     (COALESCE على مستوى الصف ثم SUM — لأن العمود nullable والـ SUM يتجاهل NULL بصمت).
+ * التصنيف من دليل الحسابات (شجرة الحسابات) عبر system_key للأب:
+ *  - الإيرادات: كل الحسابات تحت «الإيرادات» (revenues).
+ *      طبيعة دائنة (nature=1) → إيراد (دائن − مدين).
+ *      طبيعة مدينة (nature=0، مثل مردود المبيعات والخصم المسموح) → تخفيض إيراد.
+ *  - تكلفة المبيعات: الحسابات تحت «تكلفة المبيعات» (cost_of_sales).
+ *  - المصروفات: الحسابات تحت «المصروفات» (expenses) عدا تكلفة المبيعات.
  *
- *  2) مرتجعات البيع (تخفيض الإيراد): sales_returns بنفس المعادلة
- *     (total_in_base_currency أُضيف لاحقاً بنفس طريقة البيع — 2026_10_13).
- *
- *  3) تكلفة المبيعات (COGS): sales_invoice_details.cost_price × quantity
- *     — العمود محفوظ لحظة البيع بالعملة الأساسية للفاتورة، فنضرب في
- *     exchange_rate ليصبح بالعملة الأساسية (نفس منهج recalculateTotals).
- *
- *  4) مرتجعات الشراء (تخفيض التكلفة): purchase_returns بنفس المعادلة.
- *
- *  5) المصروفات: payment_vouchers.localAmount (محفوظ بالعملة الأساسية).
- *
- *  6) الإيرادات الأخرى: receipt_vouchers.localAmount (محفوظ بالعملة الأساسية).
- *
- * إضافة التقرير = هذا الـ class + سطر واحد في ReportRegistry::REGISTRY.
- * لا تعديل على Routes ولا Views ولا JavaScript.
+ * صافي الربح = صافي الإيرادات − تكلفة المبيعات − المصروفات.
  */
 class ProfitLossReport implements Report
 {
@@ -50,7 +35,7 @@ class ProfitLossReport implements Report
 
     public function description(): string
     {
-        return 'قائمة الدخل: الإيرادات، تكلفة المبيعات، مجمل الربح، المصروفات وصافي الربح للفترة';
+        return 'قائمة الدخل من القيود المحاسبية: الإيرادات، تكلفة المبيعات، مجمل الربح، المصروفات وصافي الربح للفترة';
     }
 
     public function icon(): string
@@ -68,12 +53,14 @@ class ProfitLossReport implements Report
         return [
             [
                 'key'   => 'date_from',
+                'required' => true,
                 'label' => 'من تاريخ',
                 'type'  => 'date',
                 'col'   => 'col-md-3',
             ],
             [
                 'key'   => 'date_to',
+                'required' => true,
                 'label' => 'إلى تاريخ',
                 'type'  => 'date',
                 'col'   => 'col-md-3',
@@ -86,7 +73,7 @@ class ProfitLossReport implements Report
         return [
             ['key' => 'line',        'label' => 'البند',           'type' => 'text'],
             ['key' => 'section',     'label' => 'القسم',           'type' => 'text'],
-            ['key' => 'amount',      'label' => 'المبلغ (الأساس)', 'type' => 'money', 'footer' => 'none', 'color' => 'green'],
+            ['key' => 'amount',      'label' => 'المبلغ (' . \App\Support\Money::systemCode() . ')', 'type' => 'money', 'footer' => 'none', 'color' => 'green'],
             ['key' => 'percentage',  'label' => 'النسبة من الإيراد', 'type' => 'text'],
         ];
     }
@@ -96,67 +83,181 @@ class ProfitLossReport implements Report
         $dateFrom = (string) ($filters['date_from'] ?? '');
         $dateTo   = (string) ($filters['date_to'] ?? '');
 
-        // ── 1) صافي المبيعات (بالعملة الأساسية) ───────────────────────
-        $salesGross = $this->invoiceBaseSum('sales_invoices', 'invoice_date', 'sales_invoice_id', $dateFrom, $dateTo);
+        // ── 1) تصنيف الحسابات من شجرة الدليل ─────────────────────────
+        $chart = DB::table('characcount')
+            ->get(['accountID', 'accCode', 'accName', 'accParent', 'nature', 'system_key']);
 
-        // ── 2) مرتجعات البيع (تخفيض الإيراد) ──────────────────────────
-        $salesReturns = $this->invoiceBaseSum('sales_returns', 'return_date', 'sales_return_id', $dateFrom, $dateTo);
+        $byId = $chart->keyBy('accountID');
+        $classOf = [];
 
-        // صافي الإيراد
-        $netRevenue = round($salesGross - $salesReturns, 2);
+        foreach ($chart as $acc) {
+            $type = $this->classify($acc, $byId);
+            if ($type !== null) {
+                $classOf[(int) $acc->accountID] = $type;
+            }
+        }
 
-        // ── 3) تكلفة المبيعات (COGS) — من تفاصيل فواتير البيع ─────────
-        // cost_price بالعملة الأساسية للفاتورة → × exchange_rate للأساس
-        $cogsQuery = DB::table('sales_invoice_details as d')
-            ->join('sales_invoices as si', 'si.sales_invoice_id', '=', 'd.sales_invoice_id')
-            ->selectRaw(
-                'COALESCE(SUM(d.quantity * COALESCE(d.cost_price, 0) * COALESCE(si.exchange_rate, 1)), 0) AS value'
-            )
-            ->when($dateFrom !== '', fn ($q) => $q->where('si.invoice_date', '>=', $dateFrom))
-            ->when($dateTo !== '', fn ($q) => $q->where('si.invoice_date', '<=', $dateTo));
+        $revenueIds = array_keys(array_filter($classOf, fn ($t) => $t === 'revenue' || $t === 'revenue_contra'));
+        $cogsIds    = array_keys(array_filter($classOf, fn ($t) => $t === 'cogs'));
+        $expenseIds = array_keys(array_filter($classOf, fn ($t) => $t === 'expense'));
 
-        $cogs = round((float) ($cogsQuery->first()->value ?? 0), 2);
+        $relevant = array_merge($revenueIds, $cogsIds, $expenseIds);
 
-        // ── 4) مرتجعات الشراء (تخفيض التكلفة) ─────────────────────────
-        $purchaseReturns = $this->invoiceBaseSum('purchase_returns', 'return_date', 'purchase_return_id', $dateFrom, $dateTo);
+        // ── 2) حركة الفترة من القيود ─────────────────────────────────
+        $movements = [];
 
-        // صافي تكلفة المبيعات
-        $netCogs = round($cogs - $purchaseReturns, 2);
+        if ($relevant !== []) {
+            $query = DB::table('journal_entry_lines as l')
+                ->join('journal_entries as je', 'je.entryID', '=', 'l.entryID')
+                ->whereIn('l.accountID', $relevant)
+                ->groupBy('l.accountID')
+                ->selectRaw('l.accountID as accountID')
+                ->selectRaw('COALESCE(SUM(l.localDebit), 0) as d')
+                ->selectRaw('COALESCE(SUM(l.localCredit), 0) as c');
 
-        // ── 5) المصروفات (سندات الصرف) — localAmount بالعملة الأساسية ──
-        $expenses = round((float) DB::table('payment_vouchers')
-            ->selectRaw('COALESCE(SUM(COALESCE(localAmount, amount * COALESCE(exchangeRate, 1))), 0) AS value')
-            ->when($dateFrom !== '', fn ($q) => $q->where('voucherDate', '>=', $dateFrom))
-            ->when($dateTo !== '', fn ($q) => $q->where('voucherDate', '<=', $dateTo))
-            ->first()->value ?? 0, 2);
+            if ($dateFrom !== '') {
+                $query->where('je.entryDate', '>=', $dateFrom);
+            }
+            if ($dateTo !== '') {
+                $query->where('je.entryDate', '<=', $dateTo);
+            }
 
-        // ── 6) الإيرادات الأخرى (سندات القبض) ─────────────────────────
-        // سندات القبض على العملاء (تسديد) ليست إيراداً — لكن نعرضها في الملاحظات
-        // لأنها تدفق نقدي وليست تحققاً للدخل. الإيراد الأخرى = صفر حتى يوجد دليل.
-        $receipts = round((float) DB::table('receipt_vouchers')
-            ->selectRaw('COALESCE(SUM(COALESCE(localAmount, amount * COALESCE(exchangeRate, 1))), 0) AS value')
-            ->when($dateFrom !== '', fn ($q) => $q->where('voucherDate', '>=', $dateFrom))
-            ->when($dateTo !== '', fn ($q) => $q->where('voucherDate', '<=', $dateTo))
-            ->first()->value ?? 0, 2);
+            foreach ($query->get() as $r) {
+                $movements[(int) $r->accountID] = [
+                    'd' => (float) $r->d,
+                    'c' => (float) $r->c,
+                ];
+            }
+        }
 
-        // ── الحسابات ──────────────────────────────────────────────────
+        // ── 3) بناء البنود ──────────────────────────────────────────
+        $rows = [];
+
+        $revenueTotal = 0.0;
+        $salesGross = 0.0;
+        $contraTotal = 0.0;
+
+        $revenueAccounts = $chart->filter(fn ($a) => isset($classOf[(int) $a->accountID])
+            && in_array($classOf[(int) $a->accountID], ['revenue', 'revenue_contra'], true))
+            ->sortBy('accCode');
+
+        foreach ($revenueAccounts as $acc) {
+            $id = (int) $acc->accountID;
+            if (! isset($movements[$id])) {
+                continue;
+            }
+
+            $d = $movements[$id]['d'];
+            $c = $movements[$id]['c'];
+            $isContra = $classOf[$id] === 'revenue_contra';
+
+            // الإيراد طبيعته دائنة: (دائن − مدين). الحساب المقابل (مردود) يُعرض سالباً.
+            $amount = $isContra ? ($d - $c) : ($c - $d);
+
+            if (abs($amount) < 0.005) {
+                continue;
+            }
+
+            if ($isContra) {
+                $contraTotal += $amount;
+            } else {
+                $salesGross += $amount;
+            }
+            $revenueTotal += ($c - $d);
+
+            $rows[] = [
+                'id'      => $id,
+                'line'    => trim(($acc->accCode ?? '') . ' - ' . ($acc->accName ?? '')),
+                'section' => 'الإيرادات',
+                'amount'  => round($isContra ? -$amount : $amount, 2),
+            ];
+        }
+
+        $netRevenue = round($revenueTotal, 2);
+
+        // تكلفة المبيعات
+        $cogsTotal = 0.0;
+        $cogsAccounts = $chart->filter(fn ($a) => ($classOf[(int) $a->accountID] ?? null) === 'cogs')->sortBy('accCode');
+
+        foreach ($cogsAccounts as $acc) {
+            $id = (int) $acc->accountID;
+            if (! isset($movements[$id])) {
+                continue;
+            }
+
+            $net = $movements[$id]['d'] - $movements[$id]['c'];
+            if (abs($net) < 0.005) {
+                continue;
+            }
+
+            $cogsTotal += $net;
+
+            $rows[] = [
+                'id'      => $id,
+                'line'    => trim(($acc->accCode ?? '') . ' - ' . ($acc->accName ?? '')),
+                'section' => 'التكلفة',
+                'amount'  => round(-$net, 2),
+            ];
+        }
+
+        $netCogs = round($cogsTotal, 2);
         $grossProfit = round($netRevenue - $netCogs, 2);
-        $netProfit   = round($grossProfit - $expenses, 2);
 
-        // نسبة كل بند من صافي الإيراد (احترازياً من القسمة على صفر)
-        $pct = fn (float $v): string => $netRevenue != 0.0
+        // المصروفات
+        $expensesTotal = 0.0;
+        $expenseAccounts = $chart->filter(fn ($a) => ($classOf[(int) $a->accountID] ?? null) === 'expense')->sortBy('accCode');
+
+        foreach ($expenseAccounts as $acc) {
+            $id = (int) $acc->accountID;
+            if (! isset($movements[$id])) {
+                continue;
+            }
+
+            $net = $movements[$id]['d'] - $movements[$id]['c'];
+            if (abs($net) < 0.005) {
+                continue;
+            }
+
+            $expensesTotal += $net;
+
+            $rows[] = [
+                'id'      => $id,
+                'line'    => trim(($acc->accCode ?? '') . ' - ' . ($acc->accName ?? '')),
+                'section' => 'المصروفات',
+                'amount'  => round(-$net, 2),
+            ];
+        }
+
+        $expenses = round($expensesTotal, 2);
+        $netProfit = round($grossProfit - $expenses, 2);
+
+        // ── 4) صفوف الملخص ──────────────────────────────────────────
+        $pct = fn (float $v): string => abs($netRevenue) > 0.005
             ? round(($v / $netRevenue) * 100, 1) . '%'
             : '—';
 
-        $rows = [
-            ['id' => 1, 'line' => 'إجمالي المبيعات',          'section' => 'الإيرادات',     'amount' => $salesGross,   'percentage' => $pct($salesGross)],
-            ['id' => 2, 'line' => 'مرتجعات البيع',            'section' => 'الإيرادات',     'amount' => -$salesReturns, 'percentage' => $pct($salesReturns)],
-            ['id' => 3, 'line' => 'صافي الإيرادات',           'section' => 'الإيرادات',     'amount' => $netRevenue,   'percentage' => '100%'],
-            ['id' => 4, 'line' => 'تكلفة المبيعات (COGS)',    'section' => 'التكلفة',        'amount' => -$netCogs,     'percentage' => $pct($netCogs)],
-            ['id' => 5, 'line' => 'مجمل الربح',               'section' => 'النتيجة',        'amount' => $grossProfit,  'percentage' => $pct($grossProfit)],
-            ['id' => 6, 'line' => 'المصروفات (سندات الصرف)',  'section' => 'المصروفات',     'amount' => -$expenses,    'percentage' => $pct($expenses)],
-            ['id' => 7, 'line' => 'صافي الربح / الخسارة',     'section' => 'النتيجة',        'amount' => $netProfit,    'percentage' => $pct($netProfit)],
+        $nextId = 1_000_000;
+
+        $rows[] = [
+            'id' => $nextId++, 'line' => 'صافي الإيرادات', 'section' => 'الإيرادات',
+            'amount' => $netRevenue, 'percentage' => $netRevenue !== 0.0 ? '100%' : '—',
         ];
+        $rows[] = [
+            'id' => $nextId++, 'line' => 'مجمل الربح', 'section' => 'النتيجة',
+            'amount' => $grossProfit, 'percentage' => $pct($grossProfit),
+        ];
+        $rows[] = [
+            'id' => $nextId++, 'line' => 'صافي الربح / الخسارة', 'section' => 'النتيجة',
+            'amount' => $netProfit, 'percentage' => $pct($netProfit),
+        ];
+
+        // ضمان وجود النسبة لكل بند مبيعات/تكلفة/مصروف
+        foreach ($rows as &$row) {
+            if (! isset($row['percentage'])) {
+                $row['percentage'] = $pct((float) $row['amount']);
+            }
+        }
+        unset($row);
 
         return [
             'rows'   => $rows,
@@ -168,9 +269,6 @@ class ProfitLossReport implements Report
                 'net_profit'    => $netProfit,
             ],
             'meta'   => [
-                // تسمية عربية لرقائق الإجماليات (KPI) في مركز التقارير —
-                // مفاتيح totals لا تقابل أعمدة هنا، والواجهة تعرض المفتاح
-                // الإنجليزي إن لم يجد تسمية — نمررها عبر meta (عقد متوافق).
                 'totals_labels' => [
                     'net_revenue'  => 'صافي الإيرادات',
                     'net_cogs'     => 'تكلفة المبيعات',
@@ -182,44 +280,59 @@ class ProfitLossReport implements Report
                     'from' => $dateFrom !== '' ? $dateFrom : null,
                     'to'   => $dateTo !== '' ? $dateTo : null,
                 ],
-                'currency' => 'العملة الأساسية',
-                // تدفق نقدي (لعرض فقط — لا يدخل في قائمة الدخل)
-                'cash_flow_note' => [
-                    'receipt_vouchers_total' => $receipts,
-                    'note' => 'سندات القبض تدفق نقدي (تحصيل) وليست إيراداً محققاً — لا تُدخل في قائمة الدخل',
-                ],
+                'currency' => 'العملة المحلية (' . \App\Support\Money::systemCode() . ')',
+                'source'   => 'القيود المحاسبية المحلية (localDebit/localCredit)',
             ],
         ];
     }
 
     /**
-     * مجموع إجمالي الفواتير بالعملة الأساسية لجدول فواتير/مرتجعات.
+     * تصنيف حساب حسب سلسلة آبائه في شجرة الدليل (system_key للأب).
      *
-     * المعادلة الموثقة (نفس DashboardService):
-     *   SUM(COALESCE(total_in_base_currency, (items_total - discount_total) * COALESCE(exchange_rate, 1)))
-     *
-     * @return float
+     * @return string|null revenue | revenue_contra | cogs | expense | null
      */
-    private function invoiceBaseSum(
-        string $table,
-        string $dateColumn,
-        string $pkColumn,
-        string $dateFrom,
-        string $dateTo
-    ): float {
-        // قد لا يوجد العمود total_in_base_currency في بعض الجداول — نتحقق آمناً
-        $hasBase = \Illuminate\Support\Facades\Schema::hasColumn($table, 'total_in_base_currency');
+    private function classify(object $account, $byId): ?string
+    {
+        $current = $account;
+        $hops = 0;
+        $branch = null;
 
-        $expression = $hasBase
-            ? 'COALESCE(SUM(COALESCE(total_in_base_currency, (items_total - discount_total) * COALESCE(exchange_rate, 1))), 0) AS value'
-            : 'COALESCE(SUM((items_total - discount_total) * COALESCE(exchange_rate, 1)), 0) AS value';
+        while ($current && $hops < 15) {
+            $key = (string) ($current->system_key ?? '');
 
-        $row = DB::table($table)
-            ->selectRaw($expression)
-            ->when($dateFrom !== '', fn ($q) => $q->where($dateColumn, '>=', $dateFrom))
-            ->when($dateTo !== '', fn ($q) => $q->where($dateColumn, '<=', $dateTo))
-            ->first();
+            if ($key === 'revenues') {
+                $branch = 'revenue';
+                break;
+            }
+            if ($key === 'cost_of_sales') {
+                $branch = 'cogs';
+                break;
+            }
+            if ($key === 'expenses') {
+                $branch = 'expense';
+                break;
+            }
 
-        return round((float) ($row->value ?? 0), 2);
+            $parentId = $current->accParent ?? null;
+            if (! $parentId) {
+                break;
+            }
+
+            $current = $byId->get($parentId);
+            $hops++;
+        }
+
+        if ($branch === null) {
+            return null;
+        }
+
+        if ($branch === 'revenue') {
+            // داخل شجرة الإيرادات: الطبيعة المدينة = حساب مقابل (مردود/خصم)
+            return ((int) ($account->nature ?? 0)) === 0
+                ? 'revenue_contra'
+                : 'revenue';
+        }
+
+        return $branch;
     }
 }

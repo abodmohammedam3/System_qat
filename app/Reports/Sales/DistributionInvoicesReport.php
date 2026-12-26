@@ -56,12 +56,14 @@ class DistributionInvoicesReport implements Report
             ],
             [
                 'key'   => 'date_from',
+                'required' => true,
                 'label' => 'من تاريخ',
                 'type'  => 'date',
                 'col'   => 'col-md-3',
             ],
             [
                 'key'   => 'date_to',
+                'required' => true,
                 'label' => 'إلى تاريخ',
                 'type'  => 'date',
                 'col'   => 'col-md-3',
@@ -85,9 +87,8 @@ class DistributionInvoicesReport implements Report
             ['key' => 'payment_method',      'label' => 'طريقة الدفع',        'type' => 'text'],
             ['key' => 'currency',            'label' => 'العملة',             'type' => 'text'],
             ['key' => 'distribution_codes',  'label' => 'التوزيعات',          'type' => 'text'],
-            ['key' => 'items_count',         'label' => 'عدد الصفوف',         'type' => 'number'],
             ['key' => 'total',               'label' => 'الإجمالي',           'type' => 'money', 'footer' => 'sum', 'color' => 'green'],
-            ['key' => 'total_base',          'label' => 'الإجمالي بالأساس',   'type' => 'money', 'footer' => 'sum'],
+            ['key' => 'total_base',          'label' => 'الإجمالي (' . \App\Support\Money::systemCode() . ')',   'type' => 'money', 'footer' => 'sum'],
         ];
     }
 

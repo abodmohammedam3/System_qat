@@ -175,21 +175,12 @@
    القفل الذكي (Smart Lock) & المخزون الفارغ
    ════════════════════════════════════════════════════════ */
 
-/* قفل بقية أعمدة الفلاتر أثناء الكتابة */
-body.rc-filter-locked .rc-filter-col:not(.rc-active-col) {
-    pointer-events: none;
-    opacity: 0.5;
-}
+/* أُزيل "القفل الذكي" لحقول الفلاتر: كان يعطّل بقية الحقول ويجعلها تبدو مختفية. */
 
-/* استثناء صريح: أزرار التطبيق/الإعادة والعمليات والقائمة الجانبية تبقى نشطة */
-body.rc-filter-locked #rcBtnRun,
-body.rc-filter-locked #rcBtnPrint,
-body.rc-filter-locked #rcBtnExport,
-body.rc-filter-locked #rcBtnApply,
-body.rc-filter-locked #rcBtnReset,
-body.rc-filter-locked .rc-sidebar {
-    pointer-events: auto !important;
-    opacity: 1 !important;
+/* عمود تسمية الحقول في نافذة تفاصيل الصف (النقر المزدوج) */
+.rc-detail-label {
+    width: 40%;
+    white-space: normal;
 }
 
 /* عند اختيار المخزون كأب (لا توجد بيانات): تعطيل أزرار العمليات */

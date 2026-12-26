@@ -205,6 +205,7 @@ body {
 
 @php
     $filterLabels = collect($report->filters())->pluck('label', 'key');
+    $filterDisplay = (array) ($meta['filter_display'] ?? []);
     $quickQuery = trim((string) ($filters['_q'] ?? ''));
 
     $applied = collect($filters)
@@ -236,7 +237,7 @@ body {
         <div class="ms-header">
             <div class="ms-header-right">
                 <div class="ms-doc-type">{{ $report->title() }}</div>
-                <div class="ms-company">نظام إدارة الموارد ERP</div>
+                <div class="ms-company">نظام إدارة الموارد</div>
                 <div class="ms-meta-line">{{ $report->description() }}</div>
             </div>
             <div class="ms-header-left">
@@ -250,7 +251,7 @@ body {
         @if ($applied->isNotEmpty() || $quickQuery !== '')
             <div class="ms-filters">
                 @foreach ($applied as $key => $value)
-                    <span class="ms-filter-chip">{{ $filterLabels[$key] }}: {{ $value }}</span>
+                    <span class="ms-filter-chip">{{ $filterLabels[$key] }}: {{ $filterDisplay[$key] ?? $value }}</span>
                 @endforeach
                 @if ($quickQuery !== '')
                     <span class="ms-filter-chip">بحث: {{ $quickQuery }}</span>
@@ -340,7 +341,7 @@ body {
         {{-- ════ الفوتر ════ --}}
         <div class="ms-footer">
             <span class="ms-footer-right">جميع الحقوق محفوظة لشركة بيتاسيس ©</span>
-            <span class="ms-footer-center">صفحة {{ $i + 1 }} / {{ $totalAccounts }}</span>
+            <span class="ms-footer-center">كشف {{ $i + 1 }} من {{ $totalAccounts }}</span>
             <span class="ms-footer-left">المستخدم: {{ auth()->user()?->name ?? 'مدير النظام' }}</span>
         </div>
 

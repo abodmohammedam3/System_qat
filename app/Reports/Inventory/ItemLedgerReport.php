@@ -48,6 +48,7 @@ class ItemLedgerReport implements Report
         return [
             [
                 'key'    => 'item_id',
+                'required' => true,
                 'label'  => 'الصنف',
                 'type'   => 'item',
                 'source' => 'items',
@@ -64,6 +65,13 @@ class ItemLedgerReport implements Report
                 'label' => 'إلى تاريخ',
                 'type'  => 'date',
                 'col'   => 'col-md-3',
+            ],
+            [
+                'key'    => 'movement_type',
+                'label'  => 'نوع الحركة',
+                'type'   => 'select',
+                'source' => 'movementTypes',
+                'col'    => 'col-md-3',
             ],
         ];
     }
@@ -87,6 +95,7 @@ class ItemLedgerReport implements Report
     {
         $page = max(1, (int) ($filters['page'] ?? 1));
         $itemId = (int) ($filters['item_id'] ?? 0);
+        $movementType = trim((string) ($filters['movement_type'] ?? ''));
 
         $query = InventoryMovementDetail::query()
             ->join('inventory_movements as im', 'im.movement_id', '=', 'inventory_movement_details.movement_id')
@@ -107,6 +116,10 @@ class ItemLedgerReport implements Report
 
         if ($itemId > 0) {
             $query->where('inventory_movement_details.item_id', $itemId);
+        }
+
+        if ($movementType !== '') {
+            $query->where('im.movement_type', $movementType);
         }
 
         if (!empty($filters['date_from'])) {

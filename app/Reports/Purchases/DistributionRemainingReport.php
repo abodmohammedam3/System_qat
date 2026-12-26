@@ -64,12 +64,14 @@ class DistributionRemainingReport implements Report
             ],
             [
                 'key'   => 'date_from',
+                'required' => true,
                 'label' => 'من تاريخ',
                 'type'  => 'date',
                 'col'   => 'col-md-2',
             ],
             [
                 'key'   => 'date_to',
+                'required' => true,
                 'label' => 'إلى تاريخ',
                 'type'  => 'date',
                 'col'   => 'col-md-2',
@@ -104,9 +106,25 @@ class DistributionRemainingReport implements Report
         $dateFrom = (string) ($filters['date_from'] ?? '');
         $dateTo = (string) ($filters['date_to'] ?? '');
 
+        // تجميع الموزّع والمفرز لكل دفعة مرة واحدة (بدل استعلام فرعي لكل صف)
+        $distAgg = DB::table('distribution_details as dd')
+            ->join('distributions as d', 'd.id', '=', 'dd.distribution_id')
+            ->groupBy('dd.movement_detail_id')
+            ->selectRaw('dd.movement_detail_id as movement_detail_id')
+            ->selectRaw('SUM(CASE WHEN dd.quantity_base > 0 THEN dd.quantity_base ELSE dd.quantity END) as qty');
+
+        $sortAgg = DB::table('inventory_movement_details as s')
+            ->join('inventory_movements as sm', 'sm.movement_id', '=', 's.movement_id')
+            ->where('sm.movement_type', InventoryMovement::TYPE_SORTING_OUT)
+            ->groupBy('s.lot_source_detail_id')
+            ->selectRaw('s.lot_source_detail_id as lot_source_detail_id')
+            ->selectRaw('SUM(s.quantity) as qty');
+
         $inner = DB::table('inventory_movement_details as imd')
             ->join('inventory_movements as im', 'im.movement_id', '=', 'imd.movement_id')
             ->join('purchase_invoices as pi', 'pi.purchase_invoice_id', '=', 'im.source_id')
+            ->leftJoinSub($distAgg, 'dg', 'dg.movement_detail_id', '=', 'imd.movement_detail_id')
+            ->leftJoinSub($sortAgg, 'sg', 'sg.lot_source_detail_id', '=', 'imd.movement_detail_id')
             ->leftJoin('stocks as w', 'w.StockID', '=', 'imd.warehouse_id')
             ->leftJoin('items as it', 'it.itemID', '=', 'imd.item_id')
             ->leftJoin('units as u', 'u.UnitID', '=', 'imd.unit_id')
@@ -127,15 +145,8 @@ class DistributionRemainingReport implements Report
             ->selectRaw('COALESCE(u.UnitName, \'—\') as unit_name')
             ->selectRaw('imd.unit_cost')
             ->selectRaw('imd.quantity as purchased_qty')
-            ->selectRaw('(SELECT COALESCE(SUM(CASE WHEN dd.quantity_base > 0 THEN dd.quantity_base ELSE dd.quantity END), 0)
-                          FROM distribution_details dd
-                          INNER JOIN distributions d ON d.id = dd.distribution_id
-                          WHERE dd.movement_detail_id = imd.movement_detail_id) as distributed_qty')
-            ->selectRaw('(SELECT COALESCE(SUM(s.quantity), 0)
-                          FROM inventory_movement_details s
-                          INNER JOIN inventory_movements sm ON sm.movement_id = s.movement_id
-                          WHERE s.lot_source_detail_id = imd.movement_detail_id
-                            AND sm.movement_type = ?) as sorted_qty', [InventoryMovement::TYPE_SORTING_OUT]);
+            ->selectRaw('COALESCE(dg.qty, 0) as distributed_qty')
+            ->selectRaw('COALESCE(sg.qty, 0) as sorted_qty');
 
         $outer = DB::query()
             ->fromSub($inner, 'b')

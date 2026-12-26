@@ -272,7 +272,7 @@ class B1_TotalsCorrectnessTest extends TestCase
     /** AC-B1-3: totals الصفحة 2 = totals الصفحة 1 (الإجمالي لا يعتمد على الصفحة) */
     private function assertPage2TotalsMatch(array $page1Totals, string $key, string $label): void
     {
-        $page2 = ReportEngine::execute($key, ['page' => 2]);
+        $page2 = ReportEngine::execute($key, ['page' => 2, 'date_from' => '2026-01-01', 'date_to' => '2026-02-28']);
 
         $this->assertSame(2, $page2['meta']['pagination']['current_page'], "{$label}: current_page للصفحة 2");
         $this->assertCount(self::PER_PAGE, $page2['rows'], "{$label}: صفوف الصفحة الثانية ≠ 50");
@@ -286,7 +286,7 @@ class B1_TotalsCorrectnessTest extends TestCase
     {
         $this->seedSalesInvoices();
 
-        $result = ReportEngine::execute('sales-invoices', ['page' => 1]);
+        $result = ReportEngine::execute('sales-invoices', ['page' => 1, 'date_from' => '2026-01-01', 'date_to' => '2026-01-31']);
 
         $this->assertTotalsContract($result, [
             'items_total'    => self::SALES_ITEMS * self::RECORDS,                    // 120,000.00
@@ -313,7 +313,7 @@ class B1_TotalsCorrectnessTest extends TestCase
     {
         $this->seedPurchaseInvoices();
 
-        $result = ReportEngine::execute('purchase-invoices', ['page' => 1]);
+        $result = ReportEngine::execute('purchase-invoices', ['page' => 1, 'date_from' => '2026-01-01', 'date_to' => '2026-01-31']);
 
         $this->assertTotalsContract($result, [
             'items_total'    => self::SALES_ITEMS * self::RECORDS,      // 120,000.00
@@ -339,7 +339,7 @@ class B1_TotalsCorrectnessTest extends TestCase
     {
         $this->seedVouchers();
 
-        $result = ReportEngine::execute('vouchers', ['page' => 1]);
+        $result = ReportEngine::execute('vouchers', ['page' => 1, 'date_from' => '2026-02-01', 'date_to' => '2026-02-28']);
 
         $half = self::RECORDS / 2;
         $expected = (self::RECEIPT_AMOUNT * $half) + (self::PAYMENT_AMOUNT * $half); // 90,000.00

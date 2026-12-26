@@ -39,6 +39,7 @@ class SourceTraceReport implements Report
         return [
             [
                 'key'    => 'item_id',
+                'required' => true,
                 'label'  => 'الصنف',
                 'type'   => 'item',
                 'source' => 'items',
@@ -55,6 +56,13 @@ class SourceTraceReport implements Report
                 'label' => 'إلى تاريخ',
                 'type'  => 'date',
                 'col'   => 'col-md-3',
+            ],
+            [
+                'key'    => 'type_id',
+                'label'  => 'نوع التوزيع',
+                'type'   => 'select',
+                'source' => 'types',
+                'col'    => 'col-md-3',
             ],
         ];
     }
@@ -79,11 +87,13 @@ class SourceTraceReport implements Report
     {
         $page = max(1, (int) ($filters['page'] ?? 1));
         $itemId = (int) ($filters['item_id'] ?? 0);
+        $typeId = (int) ($filters['type_id'] ?? 0);
 
         $query = DistributionDetail::query()
             ->join('distributions as d', 'd.id', '=', 'distribution_details.distribution_id')
             ->join('inventory_movement_details as imd', 'imd.movement_detail_id', '=', 'distribution_details.movement_detail_id')
             ->when($itemId > 0, fn ($q) => $q->where('imd.item_id', $itemId))
+            ->when($typeId > 0, fn ($q) => $q->where('distribution_details.type_id', $typeId))
             ->when(!empty($filters['date_from']), fn ($q) => $q->where('d.distribution_date', '>=', $filters['date_from']))
             ->when(!empty($filters['date_to']), fn ($q) => $q->where('d.distribution_date', '<=', $filters['date_to']));
 
@@ -105,6 +115,7 @@ class SourceTraceReport implements Report
             ->join('inventory_movement_details as imd', 'imd.movement_detail_id', '=', 'distribution_details.movement_detail_id')
             ->select('distribution_details.*')
             ->when($itemId > 0, fn ($q) => $q->where('imd.item_id', $itemId))
+            ->when($typeId > 0, fn ($q) => $q->where('distribution_details.type_id', $typeId))
             ->when(!empty($filters['date_from']), fn ($q) => $q->where('d.distribution_date', '>=', $filters['date_from']))
             ->when(!empty($filters['date_to']), fn ($q) => $q->where('d.distribution_date', '<=', $filters['date_to']))
             ->with([

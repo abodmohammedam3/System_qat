@@ -93,12 +93,14 @@ class AccountStatementReport implements Report
             ],
             [
                 'key'   => 'date_from',
+                'required' => true,
                 'label' => 'من تاريخ',
                 'type'  => 'date',
                 'col'   => 'col-md-3',
             ],
             [
                 'key'   => 'date_to',
+                'required' => true,
                 'label' => 'إلى تاريخ',
                 'type'  => 'date',
                 'col'   => 'col-md-3',
@@ -455,6 +457,8 @@ class AccountStatementReport implements Report
         $rows = [];
         $totalDebit = 0.0;
         $totalCredit = 0.0;
+        // رصيد أول المدة لا يدخل في إجماليات المدين/الدائن (لا ازدواج مع حركات الفترة)
+        $openingNetTotal = 0.0;
         $usedCurrencies = [];
         $dateFrom = $filters['date_from'] ?? null;
 
@@ -510,8 +514,7 @@ class AccountStatementReport implements Report
                     'balance' => round($isDebitNature ? $dispOpenD - $dispOpenC : $dispOpenC - $dispOpenD, 2),
                     '_account_id' => $accId,
                 ];
-                $totalDebit += $dispOpenD;
-                $totalCredit += $dispOpenC;
+                $openingNetTotal += $isDebitNature ? ($dispOpenD - $dispOpenC) : ($dispOpenC - $dispOpenD);
 
                 if ($openCurrencyCode !== '') {
                     $usedCurrencies[$openCurrencyCode] = true;
@@ -641,10 +644,11 @@ class AccountStatementReport implements Report
         } else {
             $only = $scope->first();
             $isDebit = ((int) $only['nature']) !== 1;
+            $movementNet = $isDebit ? $totalDebit - $totalCredit : $totalCredit - $totalDebit;
             $totals = $mixedCurrencies ? [] : [
                 'debit' => round($totalDebit, 2),
                 'credit' => round($totalCredit, 2),
-                'balance' => round($isDebit ? $totalDebit - $totalCredit : $totalCredit - $totalDebit, 2),
+                'balance' => round($openingNetTotal + $movementNet, 2),
             ];
             $meta['account'] = ['code' => $only['accCode'], 'name' => $only['accName']];
         }

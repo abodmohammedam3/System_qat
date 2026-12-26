@@ -7,6 +7,7 @@ use App\Models\Accounting\CharAccount;
 use App\Models\Accounting\Coin;
 use App\Models\Accounting\JournalEntry;
 use App\Models\Customer;
+use App\Models\Inventory\InventoryMovement;
 use App\Models\Inventory\Item;
 use App\Models\Purchases\PurchaseInvoice;
 use App\Models\Sales\SalesInvoice;
@@ -19,6 +20,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 
 /**
@@ -105,7 +107,8 @@ class ReportCenterController extends Controller
         // v3: إزالة تكرار "الكل" من voucherTypes (الواجهة تضيفه كخيار افتراضي بقيمة فارغة)
         // v4: إضافة مصدر العملاء (فلتر العميل في ملخص التوزيع)
         // v5: إضافة مصدر فواتير الشراء (نافذة اختيار الفاتورة في ملخص التوزيع)
-        $sources = Cache::remember('reports.sources.v5', 3600, function () {
+        // v6: إضافة مصادر نوع الحركة وأنواع التوزيع (فلاتر النوع)
+        $sources = Cache::remember('reports.sources.v6', 3600, function () {
 
             $accounts = CharAccount::query()
                 ->where('isPostable', 1)
@@ -189,6 +192,26 @@ class ReportCenterController extends Controller
                     ['id' => PurchaseInvoice::PAYMENT_CASH,   'text' => 'نقد'],
                     ['id' => PurchaseInvoice::PAYMENT_BANK,   'text' => 'بنك / محفظة / صراف'],
                 ],
+                // أنواع حركات المخزون — فلتر تقرير حركة الصنف
+                'movementTypes' => [
+                    ['id' => InventoryMovement::TYPE_SUPPLY,          'text' => 'توريد'],
+                    ['id' => InventoryMovement::TYPE_ISSUE,           'text' => 'صرف'],
+                    ['id' => InventoryMovement::TYPE_PURCHASE,        'text' => 'شراء'],
+                    ['id' => InventoryMovement::TYPE_SALE,            'text' => 'بيع'],
+                    ['id' => InventoryMovement::TYPE_PURCHASE_RETURN, 'text' => 'مرتجع شراء'],
+                    ['id' => InventoryMovement::TYPE_SALE_RETURN,     'text' => 'مرتجع بيع'],
+                    ['id' => InventoryMovement::TYPE_SORTING_OUT,     'text' => 'فرز (خروج)'],
+                    ['id' => InventoryMovement::TYPE_SORTING_IN,      'text' => 'فرز (دخول)'],
+                    ['id' => InventoryMovement::TYPE_DISTRIBUTION,    'text' => 'توزيع'],
+                    ['id' => InventoryMovement::TYPE_SALE_DISTRIBUTION, 'text' => 'بيع توزيع (توثيقي)'],
+                ],
+                // أنواع التوزيع (جدول type) — فلتر تقرير تتبع المصدر
+                'types' => DB::table('type')
+                    ->orderBy('name')
+                    ->get(['id', 'name'])
+                    ->map(fn ($t) => ['id' => $t->id, 'text' => (string) $t->name])
+                    ->values()
+                    ->all(),
             ];
         });
 
@@ -427,7 +450,20 @@ class ReportCenterController extends Controller
 
         $filename = $report->key().'-'.now()->format('Y-m-d').'.csv';
 
-        return response()->streamDownload(function () use ($result) {
+        // البحث السريع (_q) يُطبَّق في التصدير كما في الطباعة
+        $quickQuery = trim((string) ($request->query('_q') ?? ''));
+        $rows = $result['rows'];
+        if ($quickQuery !== '') {
+            $needle = mb_strtolower($quickQuery);
+            $rows = array_values(array_filter($rows, function ($row) use ($needle) {
+                $haystack = mb_strtolower(implode(' ', array_map(fn ($v) => (string) $v, $row)));
+                return mb_strpos($haystack, $needle) !== false;
+            }));
+        }
+        $columns = $result['columns'];
+        $totals = $result['totals'];
+
+        return response()->streamDownload(function () use ($columns, $rows, $totals) {
             $out = fopen('php://output', 'w');
 
             // مكافحة حقن CSV: خلية نصية تبدأ برمز تنفيذ محتمل (=+-@ tab CR)
@@ -438,32 +474,32 @@ class ReportCenterController extends Controller
             fwrite($out, "\xEF\xBB\xBF");
 
             // رأس الجدول
-            fputcsv($out, array_map($safe, array_column($result['columns'], 'label')));
+            fputcsv($out, array_map($safe, array_column($columns, 'label')));
 
             // الصفوف
-            foreach ($result['rows'] as $row) {
+            foreach ($rows as $row) {
                 $line = [];
-                foreach ($result['columns'] as $col) {
+                foreach ($columns as $col) {
                     $line[] = $safe($row[$col['key']] ?? '');
                 }
                 fputcsv($out, $line);
             }
 
             // صف الإجماليات (footer=sum) وصف الختام (footer=last = آخر صف مرئي)
-            $hasFooter = ! empty($result['totals'])
-                || collect($result['columns'])->contains(fn ($c) => ($c['footer'] ?? '') === 'last');
+            $hasFooter = ! empty($totals)
+                || collect($columns)->contains(fn ($c) => ($c['footer'] ?? '') === 'last');
 
             if ($hasFooter) {
-                $lastRow = $result['rows'] !== []
-                    ? $result['rows'][array_key_last($result['rows'])]
+                $lastRow = $rows !== []
+                    ? $rows[array_key_last($rows)]
                     : null;
 
                 $line = [];
-                foreach ($result['columns'] as $col) {
+                foreach ($columns as $col) {
                     $footer = $col['footer'] ?? '';
 
                     if ($footer === 'sum') {
-                        $value = $result['totals'][$col['key']] ?? '';
+                        $value = $totals[$col['key']] ?? '';
                     } elseif ($footer === 'last') {
                         // قيمة آخر صف مرئي — وإن لم يوجد صف تبقى فارغة
                         $value = $lastRow[$col['key']] ?? '';

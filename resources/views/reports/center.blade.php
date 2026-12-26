@@ -132,6 +132,22 @@
 {{-- مودال اختيار فاتورة الشراء — خاص بمركز التقارير --}}
 @include('reports.invoicePicker')
 
+{{-- نافذة تفاصيل الصف — تُفتح بالنقر المزدوج على الصف --}}
+<div class="modal fade" id="rcRowDetailModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-scrollable modal-lg">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h6 class="modal-title" id="rcRowDetailTitle">تفاصيل الصف</h6>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="إغلاق"></button>
+            </div>
+            <div class="modal-body" id="rcRowDetailBody"></div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">إغلاق</button>
+            </div>
+        </div>
+    </div>
+</div>
+
 @endsection
 
 @push('scripts')

@@ -45,15 +45,25 @@ class GeneralLedgerReport implements Report
         return [
             [
                 'key'   => 'date_from',
+                'required' => true,
                 'label' => 'من تاريخ',
                 'type'  => 'date',
                 'col'   => 'col-md-3',
             ],
             [
                 'key'   => 'date_to',
+                'required' => true,
                 'label' => 'إلى تاريخ',
                 'type'  => 'date',
                 'col'   => 'col-md-3',
+            ],
+            [
+                'key'    => 'account_id',
+                'label'  => 'الحساب',
+                'type'   => 'account',
+                'mode'   => 'all',
+                'source' => 'accounts',
+                'col'    => 'col-md-3',
             ],
             [
                 'key'    => 'doc_type',
@@ -90,6 +100,7 @@ class GeneralLedgerReport implements Report
             ['key' => 'currency',     'label' => 'العملة',       'type' => 'text'],
             ['key' => 'debit',        'label' => 'مدين',         'type' => 'money', 'footer' => 'sum'],
             ['key' => 'credit',       'label' => 'دائن',         'type' => 'money', 'footer' => 'sum'],
+            ['key' => 'balance',      'label' => 'الرصيد التراكمي', 'type' => 'money'],
         ];
     }
 
@@ -168,6 +179,11 @@ class GeneralLedgerReport implements Report
             });
         }
 
+        $accountId = (int) ($filters['account_id'] ?? 0);
+        if ($accountId > 0) {
+            $query->where('journal_entry_lines.accountID', $accountId);
+        }
+
         // ── الإجماليات على كل النتائج المطابقة (ليس الصفحة فقط) ──
         // نظّف الأعمدة قبل إضافة عمودي SUM (وإلا خلط MySQL بينهما ورفض الاستعلام)
         $sumDebit = $showOriginalCurrency ? 'journal_entry_lines.debit' : 'journal_entry_lines.localDebit';
@@ -189,9 +205,15 @@ class GeneralLedgerReport implements Report
         $lastPage = max(1, (int) ceil($total / $perPage));
         $page = min($page, $lastPage);
 
-        $lines = $query
+        // الرصيد التراكمي عبر دالة نافذة (MySQL/MariaDB 10.2+):
+        // مجموع (مدين − دائن) من أول صف مطابق حتى الصف الحالي — يستمر عبر الصفحات.
+        $balanceExpr = "SUM(({$sumDebit}) - ({$sumCredit})) OVER (ORDER BY je.entryDate, je.entryID, journal_entry_lines.entryLineID)";
+
+        $lines = (clone $query)
+            ->selectRaw("{$balanceExpr} as running_balance")
             ->orderBy('je.entryDate')
             ->orderBy('je.entryID')
+            ->orderBy('journal_entry_lines.entryLineID')
             ->skip(($page - 1) * $perPage)
             ->take($perPage)
             ->get();
@@ -214,6 +236,7 @@ class GeneralLedgerReport implements Report
                     : $systemCode,
                 'debit'       => $showOriginalCurrency ? (float) $line->debit : (float) $line->localDebit,
                 'credit'      => $showOriginalCurrency ? (float) $line->credit : (float) $line->localCredit,
+                'balance'     => round((float) ($line->running_balance ?? 0), 2),
             ];
         }
 

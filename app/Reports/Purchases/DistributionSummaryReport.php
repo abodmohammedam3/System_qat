@@ -4,6 +4,7 @@ namespace App\Reports\Purchases;
 
 use App\Models\Accounting\Coin;
 use App\Reports\Contracts\Report;
+use App\Support\Money;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
@@ -40,6 +41,17 @@ class DistributionSummaryReport implements Report
     /** عمق أقصى لسلسلة الفرز (نفس حد DashboardService::weightInKg) */
     private const MAX_LOT_DEPTH = 20;
 
+    /** كاش صفوف تفاصيل حركة المخزون لكل تنفيذ (يمنع تكرار الاستعلام لكل مجموعة/دفعة) */
+    private array $detailRows = [];
+
+    /** كاش وزن الدفعة بالكيلو لكل movement_detail_id */
+    private array $batchKgMemo = [];
+
+    private function groupKey(string $date, int $customerId, string $invoice, int $typeId, int $unitId): string
+    {
+        return $date . '|' . $customerId . '|' . $invoice . '|' . $typeId . '|' . $unitId;
+    }
+
     public function key(): string
     {
         return 'distribution-summary';
@@ -52,7 +64,7 @@ class DistributionSummaryReport implements Report
 
     public function description(): string
     {
-        return 'إجماليات التوزيع لكل عميل وفاتورة شراء ونوع ووحدة: الكميات والإجماليات بالأساس والسعودي والوزن بالكيلو';
+        return 'إجماليات التوزيع لكل عميل وفاتورة شراء ونوع ووحدة: الكميات والإجماليات بعملة النظام (' . Money::systemCode() . ') وبالسعودي والوزن بالكيلو';
     }
 
     public function icon(): string
@@ -97,12 +109,14 @@ class DistributionSummaryReport implements Report
             ],
             [
                 'key' => 'date_from',
+                'required' => true,
                 'label' => 'من تاريخ',
                 'type' => 'date',
                 'col' => 'col-md-2',
             ],
             [
                 'key' => 'date_to',
+                'required' => true,
                 'label' => 'إلى تاريخ',
                 'type' => 'date',
                 'col' => 'col-md-2',
@@ -120,7 +134,7 @@ class DistributionSummaryReport implements Report
             ['key' => 'unit_name',        'label' => 'وحدة الكمية',        'type' => 'text'],
             ['key' => 'lines_count',      'label' => 'عدد السطور',        'type' => 'number', 'footer' => 'sum'],
             ['key' => 'quantity',         'label' => 'الكمية',            'type' => 'number'],
-            ['key' => 'total_base',       'label' => 'الإجمالي (الأساس)',  'type' => 'money',  'footer' => 'sum'],
+            ['key' => 'total_base',       'label' => 'الإجمالي (' . Money::systemCode() . ')',  'type' => 'money',  'footer' => 'sum'],
             ['key' => 'total_sar',        'label' => 'الإجمالي (سعودي)',   'type' => 'money',  'footer' => 'sum', 'color' => 'green'],
             ['key' => 'weight_kg',        'label' => 'الوزن (كجم)',        'type' => 'number'],
             ['key' => 'invoiced_lines',   'label' => 'سطور مفوترة',       'type' => 'number'],
@@ -197,9 +211,18 @@ class DistributionSummaryReport implements Report
         $grand = DB::query()
             ->fromSub(clone $grouped, 'g')
             ->selectRaw('COALESCE(SUM(lines_count), 0) as total_lines')
-            ->selectRaw('COALESCE(SUM(fc_sum), 0) as fc')
             ->selectRaw('COALESCE(SUM(invoiced_lines), 0) as invoiced')
             ->first();
+
+        // إجمالي العملة المحلية لكل الصفوف المطابقة (وليس الصفحة الحالية فقط)
+        $grandBaseQuery = DB::table('distribution_details as dd')
+            ->join('distributions as d', 'd.id', '=', 'dd.distribution_id')
+            ->leftJoin('purchase_invoices as pi', 'pi.purchase_invoice_id', '=', 'dd.purchase_invoice_id');
+        $grandBaseQuery = $this->applyFilters($grandBaseQuery, $itemId, $customerId, $invoice, $dateFrom, $dateTo);
+        $grandBaseRow = $grandBaseQuery
+            ->selectRaw('COALESCE(SUM((CASE WHEN dd.total > 0 THEN dd.total ELSE dd.quantity * dd.sale_price END) * COALESCE(pi.exchange_rate, 1)), 0) as base_sum')
+            ->first();
+        $grandBase = (float) ($grandBaseRow->base_sum ?? 0);
 
         $perPage = ! empty($filters['_all'])
             ? max(1, min($totalCount ?: 1, (int) config('reports.export_max_rows', 50000)))
@@ -218,21 +241,52 @@ class DistributionSummaryReport implements Report
             ->whereIn('CustomersID', $customerIds)
             ->pluck('CustomersName2', 'CustomersID');
 
+        // ── 3-ب) إجماليات (الأساس + العملة الأصلية) لكل مجموعة في استعلام واحد ──
+        $baseSums = [];
+        if ($groups->isNotEmpty()) {
+            $bq = DB::table('distribution_details as dd')
+                ->join('distributions as d', 'd.id', '=', 'dd.distribution_id')
+                ->leftJoin('purchase_invoices as pi', 'pi.purchase_invoice_id', '=', 'dd.purchase_invoice_id');
+
+            $bq = $this->applyFilters($bq, $itemId, $customerId, $invoice, $dateFrom, $dateTo);
+
+            $bq->groupByRaw("d.distribution_date, dd.customer_id, COALESCE(pi.invoice_number, ''), COALESCE(dd.type_id, 0), COALESCE(dd.unit_id, 0)")
+                ->selectRaw('d.distribution_date as dist_date, dd.customer_id')
+                ->selectRaw("COALESCE(pi.invoice_number, '') as invoice_number")
+                ->selectRaw('COALESCE(dd.type_id, 0) as type_id')
+                ->selectRaw('COALESCE(dd.unit_id, 0) as unit_id')
+                ->selectRaw('COALESCE(SUM((CASE WHEN dd.total > 0 THEN dd.total ELSE dd.quantity * dd.sale_price END) * COALESCE(pi.exchange_rate, 1)), 0) as base_sum')
+                ->selectRaw('COALESCE(SUM(CASE WHEN dd.total > 0 THEN dd.total ELSE dd.quantity * dd.sale_price END), 0) as fc_sum');
+
+            foreach ($bq->get() as $b) {
+                $baseSums[$this->groupKey(
+                    (string) $b->dist_date,
+                    (int) $b->customer_id,
+                    (string) $b->invoice_number,
+                    (int) $b->type_id,
+                    (int) $b->unit_id
+                )] = [(float) $b->base_sum, (float) $b->fc_sum];
+            }
+        }
+
         // ── 4) صفوف العرض (الأساس + الوزن لكل مجموعة على حدة) ───────────
         $rows = [];
         $pageBaseSum = 0.0;
+        $this->detailRows = [];
+        $this->batchKgMemo = [];
 
         foreach ($groups as $g) {
             $groupDate = (string) $g->dist_date;
 
-            [$baseSum, $fcSum] = $this->baseSumForGroup(
+            $key = $this->groupKey(
                 $groupDate,
                 (int) $g->customer_id,
                 (string) ($g->invoice_number ?? ''),
                 (int) $g->type_id,
-                (int) $g->unit_id,
-                $itemId, $customerId, $invoice, $dateFrom, $dateTo
+                (int) $g->unit_id
             );
+
+            [$baseSum, $fcSum] = $baseSums[$key] ?? [0.0, 0.0];
 
             $pageBaseSum += $baseSum;
 
@@ -271,8 +325,8 @@ class DistributionSummaryReport implements Report
             'rows' => $rows,
             'totals' => [
                 'lines_count' => (int) ($grand->total_lines ?? 0),
-                'total_base' => round($pageBaseSum, 2),
-                'total_sar' => round($sarRate > 0 ? $pageBaseSum / $sarRate : 0.0, 2),
+                'total_base' => round($grandBase, 2),
+                'total_sar' => round($sarRate > 0 ? $grandBase / $sarRate : 0.0, 2),
                 // ملاحظة: الكمية/الوزن عمداً ليست في totals — لا يصح جمع
                 // وحدات مختلفة (حبة/كيلو/جرام) في رقم واحد، والوحدة ظاهرة
                 // في عمودها بكل صف (وقيم null تظهر 0.00 في شرائح KPI).
@@ -414,7 +468,7 @@ class DistributionSummaryReport implements Report
             $batchQty = (float) $r->batch_qty;
             $distQty = (float) $r->dist_qty;
 
-            $batchKg = $this->resolveBatchKg((int) $r->movement_detail_id, (string) ($r->batch_unit ?? ''));
+            $batchKg = $this->batchKg((int) $r->movement_detail_id);
 
             if ($batchKg === null) {
                 $hasUnknown = true;
@@ -431,70 +485,75 @@ class DistributionSummaryReport implements Report
     }
 
     /**
+     * صف تفاصيل حركة المخزون (مع كاش لكل تنفيذ) — استعلام واحد لكل دفعة فريدة.
+     */
+    private function detailRow(int $movementDetailId): ?object
+    {
+        if (! array_key_exists($movementDetailId, $this->detailRows)) {
+            $this->detailRows[$movementDetailId] = DB::table('inventory_movement_details as d')
+                ->leftJoin('units as u', 'u.UnitID', '=', 'd.unit_id')
+                ->where('d.movement_detail_id', $movementDetailId)
+                ->first(['d.quantity as qty', 'd.lot_source_detail_id as src_id', 'u.UnitName as unit']);
+        }
+
+        return $this->detailRows[$movementDetailId];
+    }
+
+    /**
      * وزن الدفعة بالكيلو عبر سلسلة lot_source_detail_id
-     * — نفس منطق DashboardService::weightInKg() بحد أقصى 20 مستوى.
+     * — نفس منطق DashboardService::weightInKg() بحد أقصى 20 مستوى،
+     * مع كاش للدفعات المتكررة (لا استعلامات متكررة لنفس الدفعة).
      *
      * @return float|null null = لا أساس كيلو
      */
-    private function resolveBatchKg(int $movementDetailId, string $unitName, int $depth = 0): ?float
+    private function batchKg(int $movementDetailId, int $depth = 0): ?float
     {
+        if (array_key_exists($movementDetailId, $this->batchKgMemo)) {
+            return $this->batchKgMemo[$movementDetailId];
+        }
+
         if ($depth > self::MAX_LOT_DEPTH) {
             return null;
         }
 
-        $qty = $this->batchQuantity($movementDetailId);
+        $row = $this->detailRow($movementDetailId);
+
+        if (! $row) {
+            return $this->batchKgMemo[$movementDetailId] = null;
+        }
+
+        $qty = (float) ($row->qty ?? 0);
+        $unitName = (string) ($row->unit ?? '');
 
         if ($this->isKiloUnit($unitName)) {
-            return $qty;
+            return $this->batchKgMemo[$movementDetailId] = $qty;
         }
 
         if ($this->isGramUnit($unitName)) {
-            return $qty / 1000;
+            return $this->batchKgMemo[$movementDetailId] = $qty / 1000;
         }
 
-        // الاسم غير وزني — نتبع السلسلة للأعلى: الدفعة الحالية تحمل lot_source_detail_id
-        $current = DB::table('inventory_movement_details')
-            ->leftJoin('units as cu', 'cu.UnitID', '=', 'inventory_movement_details.unit_id')
-            ->where('inventory_movement_details.movement_detail_id', $movementDetailId)
-            ->select('inventory_movement_details.quantity as qty',
-                'inventory_movement_details.lot_source_detail_id as src_id',
-                'cu.UnitName as unit')
-            ->first();
+        $srcId = (int) ($row->src_id ?? 0);
 
-        if (! $current || (int) ($current->src_id ?? 0) <= 0) {
-            return null; // دفعة أصل غير وزنية أو سلسلة مكسورة
+        if ($srcId <= 0) {
+            return $this->batchKgMemo[$movementDetailId] = null;
         }
 
-        $srcQty = (float) DB::table('inventory_movement_details')
-            ->where('movement_detail_id', (int) $current->src_id)
-            ->value('quantity');
+        $src = $this->detailRow($srcId);
+        $srcQty = (float) ($src->qty ?? 0);
 
         if ($srcQty <= 0) {
-            return null;
+            return $this->batchKgMemo[$movementDetailId] = null;
         }
 
-        $srcUnit = (string) (DB::table('inventory_movement_details as src')
-            ->leftJoin('units as su', 'su.UnitID', '=', 'src.unit_id')
-            ->where('src.movement_detail_id', (int) $current->src_id)
-            ->value('su.UnitName') ?? '');
-
-        $upstream = $this->resolveBatchKg((int) $current->src_id, $srcUnit, $depth + 1);
+        $upstream = $this->batchKg($srcId, $depth + 1);
 
         if ($upstream === null) {
-            return null;
+            return $this->batchKgMemo[$movementDetailId] = null;
         }
 
         // معامل هذه الخطوة = كمية الدفعة الناتجة ÷ كمية أصلها
-        $factor = $srcQty > 0 ? (float) $current->qty / $srcQty : 0.0;
-
-        return $upstream * $factor;
-    }
-
-    private function batchQuantity(int $movementDetailId): float
-    {
-        return (float) (DB::table('inventory_movement_details')
-            ->where('movement_detail_id', $movementDetailId)
-            ->value('quantity') ?? 0);
+        return $this->batchKgMemo[$movementDetailId] = $upstream * ($qty / $srcQty);
     }
 
     /**
