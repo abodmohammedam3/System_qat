@@ -38,6 +38,9 @@
         {{-- تاب الأقفالات (المرحلة 5) --}}
         @include('settings.system.closings-tab')
 
+        {{-- تاب السياسات المحاسبية (المرحلة 1) --}}
+        @include('settings.system.general-tab')
+
     </div>
 
 </div>

@@ -8,6 +8,7 @@ use App\Reports\Accounting\GeneralLedgerReport;
 use App\Reports\Accounting\AccountStatementReport;
 use App\Reports\Accounting\SingleAccountStatementReport;
 use App\Reports\Accounting\ProfitLossReport;
+use App\Reports\Accounting\NegativeAccountsReport;
 use App\Reports\Vouchers\VouchersReport;
 use App\Reports\Inventory\ItemLedgerReport;
 use App\Reports\Inventory\SourceTraceReport;
@@ -41,6 +42,7 @@ class ReportRegistry
         'account-statement'        => AccountStatementReport::class,
         'single-account-statement' => SingleAccountStatementReport::class,
         'profit-loss'       => ProfitLossReport::class,
+        'negative-accounts' => NegativeAccountsReport::class,
         'vouchers'          => VouchersReport::class,
         'item-ledger'       => ItemLedgerReport::class,
         'source-trace'      => SourceTraceReport::class,

@@ -17,6 +17,8 @@ class SyncPullCommand extends Command
     protected $signature   = 'sync:pull
                             {--host= : رابط النسخة السحابية (بدون /sync)}
                             {--token= : قيمة SYNC_TOKEN للنسخة السحابية}
+                            {--dry-run : محاكاة وفحص البيانات المرحلية دون استبدال البيانات الحالية}
+                            {--preflight : فحص تطابق المخطط فقط دون تنزيل أو كتابة}
                             {--force : لا تطلب تأكيداً}';
 
     protected $description = 'سحب بيانات النسخة السحابية إلى النسخة المحلية (استبدال كامل)';
@@ -31,7 +33,24 @@ class SyncPullCommand extends Command
             return self::FAILURE;
         }
 
-        if (!$this->option('force') && !$this->confirm('سيتم استبدال كل البيانات المحلية (عدا الجداول النظامية) ببيانات السحابة. متابعة؟')) {
+        if ($this->option('preflight')) {
+            $this->info('تشغيل الفحص المسبق (preflight) للمخطط فقط...');
+            $remoteCounts = $this->httpJson('GET', "{$host}/sync/counts", $token)['counts'] ?? [];
+            $tables = array_map(fn ($name) => ['name' => $name], array_keys($remoteCounts));
+            $check = $dump->preflight($tables);
+            if ($check['ok']) {
+                $this->info('✔ الفحص المسبق ناجح: كل الجداول موجودة ومتوافقة (' . count($check['tables']) . ' جدول).');
+                return self::SUCCESS;
+            }
+            foreach ($check['errors'] as $err) {
+                $this->error('  - ' . $err);
+            }
+            return self::FAILURE;
+        }
+
+        $dryRun = (bool) $this->option('dry-run');
+
+        if (!$dryRun && !$this->option('force') && !$this->confirm('سيتم استبدال كل البيانات المحلية (عدا الجداول النظامية) ببيانات السحابة. متابعة؟')) {
             return self::FAILURE;
         }
 
@@ -91,6 +110,27 @@ class SyncPullCommand extends Command
                 foreach ($summary as $table => $rows) {
                     $this->line(sprintf('   %-35s %s صف', $table, number_format($rows)));
                 }
+                if ($dryRun) {
+                    $report = $dump->validateStagingDryRun($organizeState['tables'], $organizeState['counts'] ?? []);
+                    $dump->dropStaging($organizeState['tables']);
+                    $dump->cleanupSession($workDir);
+                    $this->httpJson('DELETE', "{$host}/sync/export/{$session}", $token);
+                    $log->update([
+                        'status' => $report['ok'] ? 'completed' : 'failed',
+                        'message' => $report['ok'] ? 'dry-run OK' : implode(' | ', $report['errors']),
+                        'table_counts' => $report['counts'],
+                        'finished_at' => now(),
+                    ]);
+                    if ($report['ok']) {
+                        $this->info('✔ المحاكاة (dry-run) نجحت دون تعديل أي بيانات حقيقية.');
+                        return self::SUCCESS;
+                    }
+                    foreach ($report['errors'] as $err) {
+                        $this->error('  - ' . $err);
+                    }
+                    return self::FAILURE;
+                }
+
                 // النشر الذرّي: بعد استيراد كل الجداول المرحلية والتحقق منها
                 $dump->publishImport($organizeState['tables'], $organizeState['counts'] ?? []);
             } catch (\Throwable $e) {

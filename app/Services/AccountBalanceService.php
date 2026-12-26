@@ -2,11 +2,13 @@
 
 namespace App\Services;
 
+use App\Exceptions\InsufficientBalanceException;
 use App\Models\Accounting\AccountBalance;
 use App\Models\Accounting\CharAccount;
 use App\Models\Accounting\Coin;
 use App\Models\Accounting\JournalEntry;
 use App\Models\Accounting\JournalEntryLine;
+use App\Support\SystemSetting;
 use RuntimeException;
 
 class AccountBalanceService
@@ -675,6 +677,11 @@ class AccountBalanceService
             return;
         }
 
+        // سياسة النظام: السماح بالسحب على المكشوف (مُعطّل افتراضياً = false)
+        if (SystemSetting::bool('allow_overdraft', false)) {
+            return;
+        }
+
         $rate = $exchangeRate > 0 ? $exchangeRate : 1.0;
         $localAmount = round($amount * $rate, 6);
 
@@ -693,13 +700,18 @@ class AccountBalanceService
 
             $label = $accountName !== '' ? ' (' . $accountName . ')' : '';
 
-            throw new RuntimeException(sprintf(
-                'رصيد حساب الدفع%s غير كافٍ لـ %s. المتاح: %s — المطلوب: %s',
-                $label,
-                $documentLabel,
-                number_format($available, 2),
-                number_format($localAmount, 2)
-            ));
+            throw new InsufficientBalanceException(
+                sprintf(
+                    'رصيد حساب الدفع%s غير كافٍ لـ %s. المتاح: %s — المطلوب: %s',
+                    $label,
+                    $documentLabel,
+                    number_format($available, 2),
+                    number_format($localAmount, 2)
+                ),
+                $accountID,
+                $available,
+                $localAmount
+            );
         }
     }
 

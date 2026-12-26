@@ -929,18 +929,20 @@ class PaymentVoucherService
 
         $localAmount = self::calculateLocalAmount($amount, $exchangeRate);
 
-        $available = AccountBalanceService::getAvailableBalanceForPayment(
-            $paymentAccountID,
-            $oldVoucher?->localAmount,
-            $oldVoucher?->paymentAccountID
-        );
-
-        if ($localAmount > $available + 0.01) {
-            return sprintf(
-                'رصيد حساب الدفع غير كافٍ. المتاح: %s — المطلوب: %s',
-                number_format($available, 2),
-                number_format($localAmount, 2)
+        if (!\App\Support\SystemSetting::bool('allow_overdraft', false)) {
+            $available = AccountBalanceService::getAvailableBalanceForPayment(
+                $paymentAccountID,
+                $oldVoucher?->localAmount,
+                $oldVoucher?->paymentAccountID
             );
+
+            if ($localAmount > $available + 0.01) {
+                return sprintf(
+                    'رصيد حساب الدفع غير كافٍ. المتاح: %s — المطلوب: %s',
+                    number_format($available, 2),
+                    number_format($localAmount, 2)
+                );
+            }
         }
 
         return null;

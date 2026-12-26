@@ -40,5 +40,28 @@ return Application::configure(basePath: dirname(__DIR__))
         ]);
     })
     ->withExceptions(function (Exceptions $exceptions) {
-        //
+        $exceptions->render(function (\App\Exceptions\InsufficientBalanceException $e, \Illuminate\Http\Request $request) {
+            if ($request->expectsJson()) {
+                return response()->json([
+                    'ok'        => false,
+                    'message'   => $e->getMessage(),
+                    'code'      => 'INSUFFICIENT_BALANCE',
+                    'accountID' => $e->accountId,
+                    'available' => $e->available,
+                    'required'  => $e->required,
+                ], 422);
+            }
+            return null;
+        });
+
+        $exceptions->render(function (\App\Exceptions\PeriodClosedException $e, \Illuminate\Http\Request $request) {
+            if ($request->expectsJson()) {
+                return response()->json([
+                    'ok'      => false,
+                    'message' => $e->getMessage(),
+                    'code'    => 'PERIOD_CLOSED',
+                ], 422);
+            }
+            return null;
+        });
     })->create();

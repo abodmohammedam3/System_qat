@@ -1127,6 +1127,11 @@ Route::prefix('settings/system')
         Route::get('/', [\App\Http\Controllers\Settings\SystemSettingsController::class, 'index'])
             ->name('index');
 
+        Route::get('/general', [\App\Http\Controllers\Settings\SystemSettingsController::class, 'general'])
+            ->name('general');
+        Route::put('/general', [\App\Http\Controllers\Settings\SystemSettingsController::class, 'updateGeneral'])
+            ->name('general.update');
+
         // النسخ الاحتياطي
         Route::prefix('backup')
             ->name('backup.')

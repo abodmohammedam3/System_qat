@@ -908,6 +908,140 @@ class SyncDumpService
     // تحقق وعدّ
     // ─────────────────────────────────────────────────────────
 
+    /**
+     * فحص مسبق (Preflight) قبل أي عملية مزامنة — لا يكتب أي بيانات.
+     *
+     * @param  array<int, array{name:string, columns?:string[], pk?:?string}> $tables
+     * @return array{ok:bool, errors:string[], tables:string[]}
+     */
+    public function preflight(array $tables): array
+    {
+        $errors = [];
+        $checked = [];
+
+        foreach ($tables as $meta) {
+            $table = (string) ($meta['name'] ?? '');
+            if ($table === '' || !preg_match('/^[A-Za-z0-9_]+$/', $table)) {
+                $errors[] = "اسم جدول غير صالح: {$table}";
+                continue;
+            }
+            if (!Schema::hasTable($table)) {
+                $errors[] = "الجدول «{$table}» غير موجود في قاعدة الهدف.";
+                continue;
+            }
+            try {
+                if (!empty($meta['columns'])) {
+                    $this->assertSchemaMatches($meta);
+                }
+                $checked[] = $table;
+            } catch (\Throwable $e) {
+                $errors[] = $e->getMessage();
+            }
+        }
+
+        return [
+            'ok'     => empty($errors),
+            'errors' => $errors,
+            'tables' => $checked,
+        ];
+    }
+
+    /**
+     * مزامنة تفاضلية (upsert) لدفعة واحدة داخل معاملة.
+     * عند dryRun=true يحسب ما سيُدرج/يُحدَّث دون تعديل القاعدة.
+     *
+     * @param  string[] $columns
+     * @param  array<int, array<int, mixed>> $rows
+     * @return array{table:string, dry_run:bool, total:int, would_insert:int, would_update:int}
+     */
+    public function upsertBatch(string $table, array $columns, array $rows, bool $dryRun = false): array
+    {
+        if (!preg_match('/^[A-Za-z0-9_]+$/', $table)) {
+            throw new RuntimeException("اسم جدول غير صالح: {$table}");
+        }
+        if (empty($rows)) {
+            return ['table' => $table, 'dry_run' => $dryRun, 'total' => 0, 'would_insert' => 0, 'would_update' => 0];
+        }
+
+        $meta = $this->tableMeta($table);
+        $pk = $meta['pk'] ?? null;
+        if ($pk === null || !in_array($pk, $columns, true)) {
+            throw new RuntimeException("المزامنة التفاضلية تتطلب مفتاحاً أساسياً مفرداً للجدول «{$table}».");
+        }
+
+        $records = [];
+        $pkValues = [];
+        $pkIndex = array_search($pk, $columns, true);
+
+        foreach ($rows as $row) {
+            if (count($row) !== count($columns)) {
+                throw new RuntimeException("عدم تطابق عدد الأعمدة مع صف البيانات في الجدول «{$table}».");
+            }
+            $assoc = array_combine($columns, $row);
+            $records[] = $assoc;
+            if ($pkIndex !== false && isset($row[$pkIndex])) {
+                $pkValues[] = $row[$pkIndex];
+            }
+        }
+
+        $existingCount = empty($pkValues)
+            ? 0
+            : (int) DB::table($table)->whereIn($pk, $pkValues)->count();
+
+        $total = count($records);
+        $wouldUpdate = min($existingCount, $total);
+        $wouldInsert = max(0, $total - $wouldUpdate);
+
+        if (!$dryRun) {
+            $updateCols = array_values(array_filter($columns, fn ($c) => $c !== $pk));
+            DB::transaction(function () use ($table, $records, $pk, $updateCols) {
+                DB::table($table)->upsert($records, [$pk], $updateCols);
+            });
+        }
+
+        return [
+            'table'        => $table,
+            'dry_run'      => $dryRun,
+            'total'        => $total,
+            'would_insert' => $wouldInsert,
+            'would_update' => $wouldUpdate,
+        ];
+    }
+
+    /**
+     * التحقق الكامل من الجداول المرحلية في وضع المحاكاة (dry-run) دون النشر.
+     *
+     * @return array{ok:bool, errors:string[], counts:array<string,int>}
+     */
+    public function validateStagingDryRun(array $tables, array $expectedCounts = []): array
+    {
+        $names = array_values(array_filter(array_map(
+            fn ($t) => is_array($t) ? ($t['name'] ?? null) : $t,
+            $tables
+        )));
+
+        $errors = [];
+        $stageCounts = [];
+
+        foreach ($names as $table) {
+            $stage = $this->stageTable($table);
+            $count = (int) DB::table($stage)->count();
+            $stageCounts[$table] = $count;
+            if (array_key_exists($table, $expectedCounts) && $count !== (int) $expectedCounts[$table]) {
+                $errors[] = "عدّ الصفوف غير مطابق للجدول «{$table}»: المتوقع {$expectedCounts[$table]} والفعلي {$count}";
+            }
+        }
+
+        $errors = array_merge($errors, $this->validateStageForeignKeys($names));
+        $errors = array_merge($errors, $this->validateStageJournalBalance($names));
+
+        return [
+            'ok'     => empty($errors),
+            'errors' => $errors,
+            'counts' => $stageCounts,
+        ];
+    }
+
     public function localCounts(array $tableNames): array
     {
         $counts = [];

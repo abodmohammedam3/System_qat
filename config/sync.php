@@ -58,6 +58,7 @@ return [
         'backup_logs',
         'backup_operations',
         'sync_logs',
+        'sync_outbox',
     ],
 
     // اسم النسخة (يظهر في التحقق والتقارير)

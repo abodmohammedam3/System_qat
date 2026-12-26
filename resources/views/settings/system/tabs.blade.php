@@ -34,6 +34,17 @@
     </li>
 
     <li class="nav-item" role="presentation">
+        <button class="nav-link {{ ($activeTab ?? 'backup') === 'general' ? 'active' : '' }}"
+                type="button"
+                data-bs-toggle="tab"
+                data-bs-target="#tab-general"
+                role="tab">
+            <i class="bi bi-sliders"></i>
+            السياسات المحاسبية
+        </button>
+    </li>
+
+    <li class="nav-item" role="presentation">
         <button class="nav-link disabled"
                 type="button"
                 role="tab">
