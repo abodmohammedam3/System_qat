@@ -1223,6 +1223,9 @@ document.addEventListener('DOMContentLoaded', () => {
                     <select class="form-select form-select-sm alloc-type-input ${curType ? '' : 'border-danger'}" data-row-id="${r.rowId}" ${editable ? '' : 'disabled'}>
                         ${typeOptions}
                     </select>
+                    <div class="text-muted text-truncate mt-1" style="font-size:0.68rem;" title="الرعوي: ${escapeHtml(inv.supplier || '—')}">
+                        <i class="bi bi-person-badge"></i> ${escapeHtml(inv.supplier || '—')}
+                    </div>
                 </td>
                 <td class="text-center">
                     <select class="form-select form-select-sm alloc-unit-input" data-row-id="${r.rowId}" ${editable ? '' : 'disabled'}>

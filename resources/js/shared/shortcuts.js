@@ -1,10 +1,12 @@
 /**
  * وحدة الاختصارات العامة (مستقلة عن أي شاشة)
  *
- *  F1  : عرض نافذة دليل الاختصارات
- *  F4  : تركيز أول حقل بحث ظاهر
- *  Enter: داخل الحقول الرقمية ينتقل للحقل التالي (في numeric-input.js)
- *  Esc  : إغلاق أعلى نافذة منبثقة مفتوحة
+ *  F1     : إضافة/جديد (إن وُجد زر ظاهر)، وإلا عرض دليل الاختصارات
+ *  F2     : حفظ (أو Ctrl+S)
+ *  F3     : الانتقال إلى حقل البحث
+ *  F4     : طباعة (إن وُجد زر طباعة ظاهر)، وإلا تركيز البحث
+ *  Enter  : داخل الحقول الرقمية ينتقل للحقل التالي (في numeric-input.js)
+ *  Esc    : إغلاق أعلى نافذة منبثقة مفتوحة
  */
 (function () {
     'use strict';
@@ -17,15 +19,53 @@
         'input[placeholder*="ابحث"]',
     ].join(', ');
 
+    const ADD_SELECTOR = [
+        '[data-shortcut="new"]',
+        'button[id*="btnNew"]',
+        'button[id*="BtnNew"]',
+        'button[id*="newBtn"]',
+        'button[id*="NewInvoice"]',
+        'button[id*="AddNew"]',
+        'a[id*="btnNew"]',
+    ].join(', ');
+
+    const SAVE_SELECTOR = [
+        '[data-shortcut="save"]',
+        'button[id*="btnSave"]',
+        'button[id*="BtnSave"]',
+        'button[id*="saveBtn"]',
+        'button[id*="SaveBtn"]',
+    ].join(', ');
+
+    const PRINT_SELECTOR = [
+        '[data-shortcut="print"]',
+        'button[id*="btnPrint"]',
+        'button[id*="BtnPrint"]',
+        'a[id*="btnPrint"]',
+        'a[id*="BtnPrint"]',
+    ].join(', ');
+
     const SHORTCUTS = [
-        { key: 'F1', desc: 'عرض دليل الاختصارات' },
-        { key: 'F4', desc: 'الانتقال إلى حقل البحث في الشاشة الحالية' },
-        { key: 'Enter', desc: 'تنفيذ البحث في حقل البحث / الانتقال للحقل التالي داخل الجداول الرقمية' },
+        { key: 'F1', desc: 'إضافة / جديد (أو دليل الاختصارات إن لم يوجد زر جديد)' },
+        { key: 'F2 / Ctrl+S', desc: 'حفظ المستند الحالي' },
+        { key: 'F3', desc: 'الانتقال إلى حقل البحث' },
+        { key: 'F4', desc: 'طباعة المستند الحالي (أو البحث إن لم يوجد زر طباعة)' },
+        { key: 'Enter', desc: 'تنفيذ البحث / الانتقال للحقل التالي داخل الجداول الرقمية' },
         { key: 'Esc', desc: 'إغلاق النافذة المنبثقة المفتوحة' },
     ];
 
     function visible(el) {
         return el && el.offsetParent !== null && !el.disabled && !el.readOnly;
+    }
+
+    function clickFirstVisible(selector) {
+        const candidates = Array.from(document.querySelectorAll(selector)).filter(visible);
+        const target = candidates.find(el => el.closest('.modal.show')) || candidates[0];
+        if (target) {
+            target.click();
+            return true;
+        }
+        return false;
     }
 
     function focusSearch() {
@@ -36,7 +76,9 @@
             if (typeof target.select === 'function') {
                 try { target.select(); } catch (e) { /* تجاهل */ }
             }
+            return true;
         }
+        return false;
     }
 
     function closeTopModal() {
@@ -67,7 +109,7 @@
                                 <tbody>
                                     ${SHORTCUTS.map(s => `
                                         <tr>
-                                            <td class="text-center" style="width:90px">
+                                            <td class="text-center" style="width:105px">
                                                 <kbd>${s.key}</kbd>
                                             </td>
                                             <td class="small">${s.desc}</td>
@@ -87,12 +129,23 @@
     document.addEventListener('keydown', function (e) {
         if (e.key === 'F1') {
             e.preventDefault();
-            showHelp();
+            if (!clickFirstVisible(ADD_SELECTOR)) showHelp();
+            return;
+        }
+        if (e.key === 'F2' || ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's')) {
+            if (clickFirstVisible(SAVE_SELECTOR)) {
+                e.preventDefault();
+            }
+            return;
+        }
+        if (e.key === 'F3') {
+            e.preventDefault();
+            focusSearch();
             return;
         }
         if (e.key === 'F4') {
             e.preventDefault();
-            focusSearch();
+            if (!clickFirstVisible(PRINT_SELECTOR)) focusSearch();
             return;
         }
         if (e.key === 'Escape') {
@@ -105,5 +158,6 @@
         focusSearch,
         showHelp,
         closeTopModal,
+        clickFirstVisible,
     };
 })();

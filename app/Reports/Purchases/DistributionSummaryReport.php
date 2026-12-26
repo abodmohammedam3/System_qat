@@ -121,6 +121,13 @@ class DistributionSummaryReport implements Report
                 'type' => 'date',
                 'col' => 'col-md-2',
             ],
+            [
+                'key' => 'type_id',
+                'label' => 'نوع القات',
+                'type' => 'select',
+                'source' => 'types',
+                'col' => 'col-md-2',
+            ],
         ];
     }
 
@@ -148,7 +155,7 @@ class DistributionSummaryReport implements Report
      * @param  Builder  $q
      * @return Builder
      */
-    private function applyFilters($q, int $itemId, int $customerId, string $invoice, string $dateFrom, string $dateTo)
+    private function applyFilters($q, int $itemId, int $customerId, string $invoice, string $dateFrom, string $dateTo, int $typeId = 0)
     {
         return $q
             ->when($itemId > 0, fn ($qq) => $qq
@@ -160,6 +167,7 @@ class DistributionSummaryReport implements Report
                 ->where('c.accountID', $customerId))
             // فلتر الفاتورة: القيمة invoice_number الكاملة من نافذة الاختيار
             ->when($invoice !== '', fn ($qq) => $qq->where('pi.invoice_number', $invoice))
+            ->when($typeId > 0, fn ($qq) => $qq->where('dd.type_id', $typeId))
             ->when($dateFrom !== '', fn ($qq) => $qq->where('d.distribution_date', '>=', $dateFrom))
             ->when($dateTo !== '', fn ($qq) => $qq->where('d.distribution_date', '<=', $dateTo));
     }
@@ -172,6 +180,7 @@ class DistributionSummaryReport implements Report
         // التحويل لـ CustomersID يتم داخل applyFilters عبر جدول customers.
         $customerId = (int) ($filters['customer_account'] ?? 0);
         $invoice = trim((string) ($filters['purchase_invoice'] ?? ''));
+        $typeId = (int) ($filters['type_id'] ?? 0);
         $dateFrom = (string) ($filters['date_from'] ?? '');
         $dateTo = (string) ($filters['date_to'] ?? '');
 
@@ -185,7 +194,7 @@ class DistributionSummaryReport implements Report
             ->leftJoin('type as t', 't.id', '=', 'dd.type_id')
             ->leftJoin('units as u', 'u.UnitID', '=', 'dd.unit_id');
 
-        $grouped = $this->applyFilters($grouped, $itemId, $customerId, $invoice, $dateFrom, $dateTo);
+        $grouped = $this->applyFilters($grouped, $itemId, $customerId, $invoice, $dateFrom, $dateTo, $typeId);
 
         $grouped = $grouped
             ->groupByRaw("d.distribution_date, dd.customer_id, COALESCE(pi.invoice_number, ''), dd.type_id, dd.unit_id, COALESCE(t.name, '—'), COALESCE(u.UnitName, '—')")
@@ -248,7 +257,7 @@ class DistributionSummaryReport implements Report
                 ->join('distributions as d', 'd.id', '=', 'dd.distribution_id')
                 ->leftJoin('purchase_invoices as pi', 'pi.purchase_invoice_id', '=', 'dd.purchase_invoice_id');
 
-            $bq = $this->applyFilters($bq, $itemId, $customerId, $invoice, $dateFrom, $dateTo);
+            $bq = $this->applyFilters($bq, $itemId, $customerId, $invoice, $dateFrom, $dateTo, $typeId);
 
             $bq->groupByRaw("d.distribution_date, dd.customer_id, COALESCE(pi.invoice_number, ''), COALESCE(dd.type_id, 0), COALESCE(dd.unit_id, 0)")
                 ->selectRaw('d.distribution_date as dist_date, dd.customer_id')

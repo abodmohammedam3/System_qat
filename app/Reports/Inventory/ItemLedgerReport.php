@@ -73,6 +73,13 @@ class ItemLedgerReport implements Report
                 'source' => 'movementTypes',
                 'col'    => 'col-md-3',
             ],
+            [
+                'key'    => 'type_id',
+                'label'  => 'نوع القات',
+                'type'   => 'select',
+                'source' => 'types',
+                'col'    => 'col-md-3',
+            ],
         ];
     }
 
@@ -96,6 +103,7 @@ class ItemLedgerReport implements Report
         $page = max(1, (int) ($filters['page'] ?? 1));
         $itemId = (int) ($filters['item_id'] ?? 0);
         $movementType = trim((string) ($filters['movement_type'] ?? ''));
+        $typeId = (int) ($filters['type_id'] ?? 0);
 
         $query = InventoryMovementDetail::query()
             ->join('inventory_movements as im', 'im.movement_id', '=', 'inventory_movement_details.movement_id')
@@ -120,6 +128,15 @@ class ItemLedgerReport implements Report
 
         if ($movementType !== '') {
             $query->where('im.movement_type', $movementType);
+        }
+
+        if ($typeId > 0) {
+            $query->whereExists(function ($sub) use ($typeId) {
+                $sub->selectRaw('1')
+                    ->from('distribution_details as dd_tf')
+                    ->whereColumn('dd_tf.movement_detail_id', 'inventory_movement_details.movement_detail_id')
+                    ->where('dd_tf.type_id', $typeId);
+            });
         }
 
         if (!empty($filters['date_from'])) {
