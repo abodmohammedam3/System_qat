@@ -633,6 +633,8 @@ document.addEventListener(
             ?.addEventListener(
                 'click',
                 function () {
+                    // شاشة التوزيع تدير البحث والاختيار المتعدد بنفسها
+                    if (window.__accountPickerOwner === 'allocation') return;
 
                     const input =
                         document.getElementById(
@@ -661,6 +663,7 @@ document.addEventListener(
             ?.addEventListener(
                 'input',
                 function () {
+                    if (window.__accountPickerOwner === 'allocation') return;
 
                     clearTimeout(searchTimeout);
 
@@ -684,6 +687,7 @@ document.addEventListener(
             ?.addEventListener(
                 'keydown',
                 function (event) {
+                    if (window.__accountPickerOwner === 'allocation') return;
 
                     if (event.key === 'Enter') {
 
@@ -707,6 +711,7 @@ document.addEventListener(
                 tab.addEventListener(
                     'click',
                     function () {
+                        if (window.__accountPickerOwner === 'allocation') return;
 
                         window.AccountPicker
                             .activateTab(

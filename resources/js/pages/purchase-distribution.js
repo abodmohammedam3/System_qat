@@ -1,4 +1,5 @@
 // resources/js/pages/purchase-distribution.js
+import { typeLabel, nextOtherCustomerRow, copyRowSettings, participantsAfterPicker } from './purchase-distribution-logic.js';
 
 let BootstrapModal = null;
 async function ensureBootstrap() {
@@ -35,6 +36,13 @@ document.addEventListener('DOMContentLoaded', () => {
         countingUnitMissingWarned: false,
         modalItemId: null,
         modalInvoiceId: null,
+        // العملاء المشاركون في التوزيع (يُختارون مرة واحدة وينتقلون بين كل الأصناف)
+        participantCustomers: [],
+        // المحددون حاليًا في نافذة اختيار العملاء (يبقى عبر البحث والتفريغ)
+        pickerSelected: new Map(),
+        // بعد الحفظ من المودال: لا يُنقل المشاركون للصنف التالي
+        skipCarryForItemId: null,
+        modalSaving: false,
     };
 
     const $ = (id) => document.getElementById(id);
@@ -503,6 +511,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 items: res.data || [],
             };
             if (state.activeInvoiceId == null) state.activeInvoiceId = inv.id;
+            (state.invoices[inv.id].items || []).forEach(it => ensureParticipantsOnItem(it.id));
             return true;
         } catch (e) {
             if (!silent) toastError(`فشل تحميل الفاتورة ${inv.invoice_number}: ${e.message}`);
@@ -837,42 +846,7 @@ document.addEventListener('DOMContentLoaded', () => {
             return;
         }
 
-        const emptyNames = getEmptyCustomersForItem(itemId);
-        if (emptyNames.length === 0) return;
-
-        e.preventDefault();
-        e.stopPropagation();
-
-        const preview = emptyNames.slice(0, 3).join('، ');
-        const more = emptyNames.length > 3 ? ` و${emptyNames.length - 3} آخرين` : '';
-
-        const ok = await confirmDialog(
-            `يوجد ${emptyNames.length} صف بحقل فارغ: «${preview}»${more}.\n\n` +
-            `هل تريد حذفها وإغلاق المودال؟\n` +
-            `إن رفضت، سيبقى المودال مفتوحًا لإكمال الكميات.`,
-            { title: 'صفوف بدون كمية', okText: 'حذفها وإغلاق', cancelText: 'إلغاء', danger: true }
-        );
-
-        if (!ok) {
-            document.querySelectorAll('#allocationTableBody .alloc-input').forEach(inp => {
-                inp.classList.remove('is-invalid');
-                const r = rows.find(x => x.rowId === inp.dataset.rowId);
-                if (r && num(r.quantity) <= 0 && !inp.readOnly) inp.classList.add('is-invalid');
-            });
-            return;
-        }
-
-        const removed = removeEmptyCustomersForItem(itemId);
-
-        renderAllocationModal();
-        renderItems();
-        renderSummary();
-        renderTabs();
-
-        if (removed > 0) {
-            toastInfo(`حُذف ${removed} عميل بدون كمية.`);
-        }
-
+        // الصفوف بلا كمية تُهمل ولا تمنع الإغلاق
         allowAllocationModalClose = true;
         if (allocationModalInstance) allocationModalInstance.hide();
         else if ($('allocationModal')) {
@@ -1040,30 +1014,89 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     }
 
-    // نسخ إعدادات صف (النوع/الوحدة/الوزن/السعر) كصف جديد لنفس العميل بدون الكمية
-    function duplicateRowForItem(itemId, rowId) {
+    // نسخ إعدادات صف (النوع/الوحدة/الوزن/السعر) إلى الصف التالي لعميل آخر فقط
+    // (لا يُضاف صف جديد لنفس العميل — الإضافة عبر زر "+" بجانب زر النسخ)
+    function copyRowSettingsToNextCustomer(itemId, rowId) {
         const rows = state.rowsByItem[itemId] || [];
         const source = rows.find(x => x.rowId === rowId);
-        if (!source) return;
+        const item = findItem(itemId);
+        if (!source || !item) return false;
 
-        const newRow = {
-            rowId: nextRowId(),
-            customerId: source.customerId,
-            typeId: source.typeId,
-            unitId: source.unitId,
-            unitWeightGrams: source.unitWeightGrams,
-            quantity: '',
-            quantityBase: 0,
-            price: source.price,
-            priceManuallyEdited: source.priceManuallyEdited,
-            isInvoiced: false,
-            savedDetailId: null,
-            invalidConversion: false,
-            _costWarned: false,
+        const target = nextOtherCustomerRow(rows, rowId);
+        if (!target) {
+            toastInfo('لا يوجد صف لعميل آخر بعد هذا الصف لنقل الإعدادات إليه.');
+            return false;
+        }
+        if (target.isInvoiced) {
+            toastWarning('الصف التالي لعميل آخر مفوتر بالفعل ولا يمكن تعديل إعداداته.');
+            return false;
+        }
+
+        const targetIdx = rows.indexOf(target);
+        const updated = copyRowSettings(source, target);
+        const base = convertRowToBatchQty(updated, item);
+        updated.invalidConversion = base === null;
+        updated.quantityBase = base === null ? 0 : base;
+        enforceAvailable(updated, item);
+        rows[targetIdx] = updated;
+
+        const targetName = state.customerInfo[updated.customerId]?.name || `#${updated.customerId}`;
+        toastSuccess(`نُقلت الإعدادات إلى الصف التالي للعميل «${targetName}».`);
+        return true;
+    }
+
+    // ============================================================
+    // العملاء المشاركون: اختيار مرة واحدة ينتقل بين كل أصناف الفواتير
+    // ============================================================
+    function normalizeCustomer(c) {
+        return {
+            id: parseInt(c.id, 10),
+            name: c.name || `#${c.id}`,
+            phone: c.phone || '',
+            code: c.code || '',
         };
+    }
 
-        const idx = rows.indexOf(source);
-        rows.splice(idx + 1, 0, newRow);
+    function addParticipant(c) {
+        const cust = normalizeCustomer(c);
+        if (!cust.id) return false;
+        if (!state.customerInfo[cust.id]) state.customerInfo[cust.id] = cust;
+        if (state.participantCustomers.some(p => parseInt(p.id, 10) === cust.id)) return false;
+        state.participantCustomers.push(cust);
+        return true;
+    }
+
+    function removeParticipant(customerId) {
+        const cid = parseInt(customerId, 10);
+        state.participantCustomers = state.participantCustomers.filter(p => parseInt(p.id, 10) !== cid);
+        // يُحذف الصف فقط إذا لم تُدخل له كمية؛ الصفوف المفوترة أو ذات الكمية تبقى
+        Object.keys(state.rowsByItem).forEach(mdId => {
+            const rows = state.rowsByItem[mdId] || [];
+            const kept = rows.filter(r => !(parseInt(r.customerId, 10) === cid && !r.isInvoiced && num(r.quantity) <= 0));
+            if (kept.length) state.rowsByItem[mdId] = kept;
+            else delete state.rowsByItem[mdId];
+        });
+    }
+
+    function ensureParticipantsOnItem(itemId) {
+        const item = findItem(itemId);
+        if (!item || !state.participantCustomers.length) return 0;
+        state.rowsByItem[itemId] = state.rowsByItem[itemId] || [];
+        let added = 0;
+        state.participantCustomers.forEach(p => {
+            const cid = parseInt(p.id, 10);
+            if (!state.customerInfo[cid]) state.customerInfo[cid] = normalizeCustomer(p);
+            if (!state.rowsByItem[itemId].some(r => parseInt(r.customerId, 10) === cid)) {
+                addRowForCustomer(itemId, cid);
+                added++;
+            }
+        });
+        return added;
+    }
+
+    function ensureParticipantsOnAllItems() {
+        Object.values(state.invoices).forEach(inv =>
+            (inv.items || []).forEach(it => ensureParticipantsOnItem(it.id)));
     }
 
     function captureModalFocus() {
@@ -1109,7 +1142,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const noRemaining = remaining <= 0;
 
         if ($('allocItemName')) $('allocItemName').textContent = item.item_name;
-        if ($('allocInvoiceNumber')) $('allocInvoiceNumber').textContent = inv.number;
+        if ($('allocInvoiceNumber')) $('allocInvoiceNumber').textContent = `${inv.number} — المورد: ${inv.supplier || '—'}`;
         if ($('allocAvailable')) $('allocAvailable').textContent = fmt(item.available, 3);
         if ($('allocAllocated')) $('allocAllocated').textContent = fmt(alloc, 3);
         if ($('allocRemaining')) $('allocRemaining').textContent = fmt(remaining, 3);
@@ -1162,7 +1195,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 ? '<option value="">جارٍ تحميل الأنواع…</option>'
                 : '<option value="">اختر النوع</option>' + typeList
                     .filter(t => parseInt(t.is_active, 10) === 1 || String(t.id) === String(curType))
-                    .map(t => `<option value="${escapeHtml(String(t.id))}" ${String(t.id) === String(curType) ? 'selected' : ''}>${escapeHtml(t.name || '')}</option>`)
+                    .map(t => `<option value="${escapeHtml(String(t.id))}" ${String(t.id) === String(curType) ? 'selected' : ''}>${escapeHtml(typeLabel(t))}</option>`)
                     .join('');
 
             const isWeightMissing = pieceUnitSelected && String(curUnit) !== String(batchUnitId(item)) && curWeight <= 0;
@@ -1350,8 +1383,12 @@ document.addEventListener('DOMContentLoaded', () => {
 
         tbody.querySelectorAll('.alloc-copy-row').forEach(btn => {
             btn.addEventListener('click', () => {
-                duplicateRowForItem(itemId, btn.dataset.rowId);
-                renderAllocationModal();
+                if (copyRowSettingsToNextCustomer(itemId, btn.dataset.rowId)) {
+                    renderAllocationModal();
+                    renderItems();
+                    renderSummary();
+                    renderTabs();
+                }
             });
         });
 
@@ -1632,57 +1669,11 @@ document.addEventListener('DOMContentLoaded', () => {
         renderTabs();
     }
 
-    // نقل العملاء المضافين في الصنف الحالي إلى الصنف التالي عند الضغط على «التالي»
-    function carryCustomersToTargetItem(sourceItemId, targetItemId) {
-        if (!sourceItemId || !targetItemId || String(sourceItemId) === String(targetItemId)) return 0;
-
-        const sourceRows = state.rowsByItem[sourceItemId] || [];
-        if (!sourceRows.length) return 0;
-
-        const targetItem = findItem(targetItemId);
-        if (!targetItem) return 0;
-
-        const orderedCustomerIds = [];
-        const seenCustomers = new Set();
-        sourceRows.forEach(r => {
-            const cid = parseInt(r.customerId, 10);
-            if (!isNaN(cid) && !seenCustomers.has(cid)) {
-                seenCustomers.add(cid);
-                orderedCustomerIds.push(cid);
-            }
-        });
-
-        state.rowsByItem[targetItemId] = state.rowsByItem[targetItemId] || [];
-        const existingTargetCustomers = new Set(
-            state.rowsByItem[targetItemId].map(r => parseInt(r.customerId, 10))
-        );
-
-        let copiedCount = 0;
-        orderedCustomerIds.forEach(cid => {
-            if (!existingTargetCustomers.has(cid)) {
-                addRowForCustomer(targetItemId, cid);
-                existingTargetCustomers.add(cid);
-                copiedCount++;
-            }
-        });
-
-        return copiedCount;
-    }
-
     function navigateItem(direction) {
         const currentItemId = state.modalItemId;
         if (!currentItemId) return;
 
-        const emptyNames = getEmptyCustomersForItem(currentItemId);
-        if (emptyNames.length > 0) {
-            const preview = emptyNames.slice(0, 3).join('، ');
-            const more = emptyNames.length > 3 ? ` و${emptyNames.length - 3} آخرين` : '';
-            toastError(
-                `أكمل أو احذف العملاء ذوي الحقول الفارغة قبل التنقل: «${preview}»${more}.`
-            );
-            return;
-        }
-
+        // التنقل مسموح دائمًا — الصفوف بلا كمية تُهمل
         const navList = getVisibleItems();
         const idx = navList.findIndex(x => String(x.item.id) === String(currentItemId));
         if (idx === -1) return;
@@ -1691,9 +1682,14 @@ document.addEventListener('DOMContentLoaded', () => {
 
         const nextEntry = navList[newIdx];
         const nextItem = nextEntry.item;
-        const copiedCount = direction > 0
-            ? carryCustomersToTargetItem(currentItemId, nextItem.id)
-            : 0;
+
+        // بعد الحفظ من المودال: «التالي» ينتقل للفاتورة/الصنف التالي بدون نقل العملاء
+        const skipCarry = direction > 0
+            && state.skipCarryForItemId
+            && String(state.skipCarryForItemId) === String(currentItemId);
+        if (skipCarry) state.skipCarryForItemId = null;
+
+        const copiedCount = skipCarry ? 0 : ensureParticipantsOnItem(nextItem.id);
 
         state.modalItemId = nextItem.id;
         state.modalInvoiceId = nextEntry.inv.id;
@@ -1703,7 +1699,7 @@ document.addEventListener('DOMContentLoaded', () => {
         renderTabs();
 
         if (copiedCount > 0) {
-            toastInfo(`تم نقل ${copiedCount} من العملاء إلى الصنف «${nextItem.item_name}».`);
+            toastInfo(`أُضيف ${copiedCount} من العملاء المشاركين إلى الصنف «${nextItem.item_name}».`);
         }
     }
 
@@ -1725,9 +1721,10 @@ document.addEventListener('DOMContentLoaded', () => {
             th.innerHTML = `<input type="checkbox" class="form-check-input" id="AccountPickerSelectAll" title="تحديد الكل" aria-label="تحديد الكل">`;
             headerRow.insertBefore(th, headerRow.firstChild);
 
-            th.querySelector('#AccountPickerSelectAll')?.addEventListener('change', (e) => {
-                document.querySelectorAll('.account-checkbox:not(:disabled)').forEach(cb => {
+            $('AccountPickerSelectAll')?.addEventListener('change', (e) => {
+                document.querySelectorAll('#AccountPickerResults .account-checkbox:not(:disabled)').forEach(cb => {
                     cb.checked = e.target.checked;
+                    setPickerSelectedFromCheckbox(cb, e.target.checked);
                 });
                 updateSelectedCount();
             });
@@ -1743,38 +1740,40 @@ document.addEventListener('DOMContentLoaded', () => {
                     <i class="bi bi-check2-square me-1"></i>
                     المحدد: <span class="fw-bold text-primary" id="AccountPickerSelectedCount">0</span>
                 </div>
-                <button type="button" class="btn btn-success" id="AccountPickerAddSelected" disabled>
-                    <i class="bi bi-check2-circle me-1"></i> إضافة المحددين
+                <button type="button" class="btn btn-success" id="AccountPickerAddSelected">
+                    <i class="bi bi-check2-circle me-1"></i> <span id="AccountPickerApplyLabel">تطبيق الاختيار</span>
                 </button>
             `;
             body.appendChild(footer);
 
             $('AccountPickerAddSelected')?.addEventListener('click', () => {
-                const selected = [];
-                document.querySelectorAll('#AccountPickerResults .account-checkbox:checked:not(:disabled)').forEach(cb => {
-                    selected.push({
-                        id: cb.dataset.id,
-                        name: cb.dataset.name,
-                        phone: cb.dataset.phone || '',
-                        code: cb.dataset.code || '',
-                    });
-                });
-                if (!selected.length) {
-                    toastWarning('لم تُحدد أي عميل.');
-                    return;
-                }
-                addCustomersToItem(selected);
+                applyPickerSelection(Array.from(state.pickerSelected.values()));
                 closeAccountPicker();
             });
         }
     }
 
+    function setPickerSelectedFromCheckbox(cb, checked) {
+        if (!cb) return;
+        const id = String(cb.dataset.id);
+        if (checked) {
+            state.pickerSelected.set(id, normalizeCustomer({
+                id: cb.dataset.id,
+                name: cb.dataset.name,
+                phone: cb.dataset.phone || '',
+                code: cb.dataset.code || '',
+            }));
+        } else {
+            state.pickerSelected.delete(id);
+        }
+    }
+
     function updateSelectedCount() {
-        const count = document.querySelectorAll('#AccountPickerResults .account-checkbox:checked:not(:disabled)').length;
+        const count = state.pickerSelected.size;
         const el = $('AccountPickerSelectedCount');
-        const btn = $('AccountPickerAddSelected');
+        const label = $('AccountPickerApplyLabel');
         if (el) el.textContent = count;
-        if (btn) btn.disabled = count === 0;
+        if (label) label.textContent = `تطبيق الاختيار (${count})`;
     }
 
     async function openAccountPicker() {
@@ -1805,6 +1804,9 @@ document.addEventListener('DOMContentLoaded', () => {
         if (balanceCol) balanceCol.classList.add('d-none');
 
         ensureMultiSelectUI();
+
+        // تبدأ المحددات من العملاء المشاركين الحاليين وتبقى عند البحث والتفريغ
+        state.pickerSelected = new Map(state.participantCustomers.map(p => [String(p.id), normalizeCustomer(p)]));
 
         if ($('AccountPickerSearch')) $('AccountPickerSearch').value = '';
         if ($('AccountPickerResults')) {
@@ -1882,47 +1884,54 @@ document.addEventListener('DOMContentLoaded', () => {
 
             results.innerHTML = '';
             rows.forEach(c => {
-                const alreadyAdded = currentRows.some(r => String(r.customerId) === String(c.id));
+                const sid = String(c.id);
+                const isSelected = state.pickerSelected.has(sid);
+                const rowExists = currentRows.some(r => String(r.customerId) === sid);
+                // مضاف للصنف الحالي لكنه ليس ضمن الاختيار العام (مثلًا من توزيع محفوظ)
+                const lockedAdded = rowExists && !isSelected;
 
                 const tr = document.createElement('tr');
-                tr.style.cursor = alreadyAdded ? 'default' : 'pointer';
-                if (alreadyAdded) tr.classList.add('table-secondary');
+                if (lockedAdded) tr.classList.add('table-secondary');
 
                 tr.innerHTML = `
                     <td class="text-center">
                         <input type="checkbox"
                                class="form-check-input account-checkbox"
-                               data-id="${c.id}"
+                               data-id="${escapeHtml(String(c.id))}"
                                data-name="${escapeHtml(c.name)}"
                                data-phone="${escapeHtml(c.phone || '')}"
                                data-code="${escapeHtml(c.code || '')}"
-                               ${alreadyAdded ? 'disabled checked' : ''}>
+                               ${(isSelected || lockedAdded) ? 'checked' : ''}
+                               ${lockedAdded ? 'disabled' : ''}>
                     </td>
                     <td class="text-center text-muted">${escapeHtml(c.code ?? c.id)}</td>
                     <td>
                         <div class="d-flex align-items-center gap-2">
                             <i class="bi bi-person-circle text-success"></i>
                             <span class="fw-semibold">${escapeHtml(c.name)}</span>
-                            ${alreadyAdded ? '<span class="badge bg-secondary-subtle text-secondary ms-1">مضاف</span>' : ''}
+                            ${isSelected ? '<span class="badge bg-success-subtle text-success ms-1">مختار</span>' : ''}
+                            ${lockedAdded ? '<span class="badge bg-secondary-subtle text-secondary ms-1">مضاف</span>' : ''}
                         </div>
                     </td>
                     <td class="d-none"></td>
                     <td dir="ltr" class="text-end">${escapeHtml(c.phone || '—')}</td>
                 `;
 
-                if (!alreadyAdded) {
-                    tr.addEventListener('click', (e) => {
-                        if (e.target.tagName === 'INPUT') return;
-                        const cb = tr.querySelector('.account-checkbox');
-                        if (cb) {
-                            cb.checked = !cb.checked;
-                            updateSelectedCount();
-                        }
-                    });
-                }
-
                 const cb = tr.querySelector('.account-checkbox');
-                cb?.addEventListener('change', updateSelectedCount);
+
+                tr.addEventListener('click', (e) => {
+                    if (lockedAdded || e.target.tagName === 'INPUT') return;
+                    if (!cb) return;
+                    cb.checked = !cb.checked;
+                    setPickerSelectedFromCheckbox(cb, cb.checked);
+                    updateSelectedCount();
+                });
+
+                cb?.addEventListener('change', () => {
+                    if (lockedAdded) return;
+                    setPickerSelectedFromCheckbox(cb, cb.checked);
+                    updateSelectedCount();
+                });
 
                 results.appendChild(tr);
             });
@@ -1936,39 +1945,47 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     }
 
-    function addCustomersToItem(customers) {
-        const itemId = state.modalItemId;
-        if (!itemId) return;
+    // تطبيق اختيار العملاء: المختارون يصبحون «مشاركين» في كل أصناف الفواتير،
+    // وغير المختارين تُحذف صفوفهم الفارغة فقط (الكميات المدخلة لا تُمس)
+    function applyPickerSelection(selectedCustomers) {
+        const result = participantsAfterPicker(state.participantCustomers, selectedCustomers);
 
-        const item = findItem(itemId);
-        if (!item) return;
-
-        const added = [];
-        state.rowsByItem[itemId] = state.rowsByItem[itemId] || [];
-
-        customers.forEach(c => {
-            if (!state.customerInfo[c.id]) {
-                state.customerInfo[c.id] = {
-                    id: c.id, name: c.name, phone: c.phone || '', code: c.code || '',
-                };
-            }
-
-            addRowForCustomer(itemId, c.id);
-            added.push(c);
+        result.removedIds.forEach(id => {
+            if (!selectedCustomers.some(c => String(c.id) === String(id))) removeParticipant(id);
         });
+
+        let addedCount = 0;
+        result.participants.forEach(p => {
+            if (addParticipant(p)) addedCount++;
+            if (!state.customerInfo[p.id]) state.customerInfo[p.id] = normalizeCustomer(p);
+        });
+
+        ensureParticipantsOnAllItems();
+        pruneOrphanCustomers();
+        state.participantCustomers.forEach(p => {
+            if (!state.customerInfo[p.id]) state.customerInfo[p.id] = normalizeCustomer(p);
+        });
+
+        // أي عملاء بلا صف لم يعد لهم أثر في customerInfo
+        Object.values(state.rowsByItem).forEach(rows =>
+            (rows || []).forEach(r => {
+                const sid = String(r.customerId);
+                if (!state.customerInfo[r.customerId]) {
+                    const p = state.participantCustomers.find(x => String(x.id) === sid);
+                    if (p) state.customerInfo[r.customerId] = normalizeCustomer(p);
+                }
+            }));
 
         renderAllocationModal();
         renderItems();
         renderSummary();
         renderTabs();
 
-        const itemName = item.item_name || '';
-
-        if (added.length === 1) {
-            toastSuccess(`أضيف العميل «${added[0].name}» إلى الصنف «${itemName}». أدخل الكمية الآن.`);
-        } else if (added.length > 1) {
-            toastSuccess(`أضيف ${added.length} عملاء إلى الصنف «${itemName}». أدخل كمياتهم الآن.`);
-        }
+        toastSuccess(
+            addedCount > 0
+                ? `أُضيف ${addedCount} عميل إلى كل أصناف الفواتير.`
+                : 'حُدّث اختيار العملاء.'
+        );
     }
 
     function renderSummary() {
@@ -2002,49 +2019,39 @@ document.addEventListener('DOMContentLoaded', () => {
 
     $('btnSaveDraft')?.addEventListener('click', () => save());
 
-    async function save() {
+    $('btnSaveAllocation')?.addEventListener('click', async () => {
+        if (state.modalSaving) return;
+        const itemId = state.modalItemId;
+        state.modalSaving = true;
+        const btn = $('btnSaveAllocation');
+        if (btn) btn.disabled = true;
+        try {
+            const ok = await save({ keepModalOpen: true });
+            if (ok) {
+                // الحفظ من المودال: يبقى المودال مفتوحًا، و«التالي» ينتقل بدون نقل العملاء
+                state.skipCarryForItemId = itemId;
+            }
+        } finally {
+            state.modalSaving = false;
+            if (btn) btn.disabled = false;
+        }
+    });
+
+    async function save({ keepModalOpen = false } = {}) {
         if (!Object.keys(state.invoices).length) {
             toastError('اختر فاتورة واحدة على الأقل.');
-            return;
+            return false;
         }
 
         const distDate = $('distributionDate')?.value;
         if (!distDate) {
             toastError('تاريخ التوزيع مطلوب.');
-            return;
+            return false;
         }
 
-        const empties = findEmptyAllocations();
-        if (empties.length > 0) {
-            const first = empties[0];
-            const item = findItem(first.itemId);
-            const cust = state.customerInfo[first.custId];
-            const invOfItem = findInvoiceOfItem(first.itemId);
-
-            toastError(
-                `لا يمكن الحفظ — يوجد ${empties.length} عميل بحقل فارغ. ` +
-                `أكمل الكميات أولًا: الصنف «${item?.item_name || ''}» — العميل «${cust?.name || ''}».`
-            );
-
-            if (invOfItem) {
-                state.activeInvoiceId = invOfItem.id;
-                renderTabs();
-                renderItems();
-
-                state.modalItemId = first.itemId;
-                state.modalInvoiceId = invOfItem.id;
-                allowAllocationModalClose = false;
-                renderAllocationModal();
-
-                const Modal = await ensureBootstrap();
-                const modalEl = $('allocationModal');
-                if (Modal && modalEl) {
-                    if (!allocationModalInstance) allocationModalInstance = new Modal(modalEl);
-                    allocationModalInstance.show();
-                }
-            }
-            return;
-        }
+        // الصفوف بلا كمية تُهمل ولا تمنع الحفظ
+        const modalItemId = state.modalItemId;
+        const modalInvoiceId = state.modalInvoiceId;
 
         let invalidPrice = null;
         for (const [mdId, rows] of Object.entries(state.rowsByItem)) {
@@ -2082,7 +2089,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     allocationModalInstance.show();
                 }
             }
-            return;
+            return false;
         }
 
         await ensureUnitsCache();
@@ -2138,12 +2145,12 @@ document.addEventListener('DOMContentLoaded', () => {
 
         if (errors.length) {
             toastError(errors.slice(0, 3).join(' ') + (errors.length > 3 ? ` (+${errors.length - 3} أخطاء أخرى)` : ''));
-            return;
+            return false;
         }
 
         if (!details.length) {
             toastError('لا توجد كميات موزعة للحفظ.');
-            return;
+            return false;
         }
 
         const payload = {
@@ -2167,15 +2174,30 @@ document.addEventListener('DOMContentLoaded', () => {
             url.searchParams.set('id', res.id);
             window.history.replaceState({}, '', url);
 
-            await loadExisting(res.id);
+            await loadExisting(res.id, { silent: keepModalOpen });
+
+            if (keepModalOpen && modalItemId && findItem(modalItemId)) {
+                // إبقاء المودال مفتوحًا يعرض التوزيع المحفوظ للصنف الحالي
+                state.modalItemId = modalItemId;
+                state.modalInvoiceId = modalInvoiceId;
+                const invOfItem = findInvoiceOfItem(modalItemId);
+                if (invOfItem) state.activeInvoiceId = invOfItem.id;
+                renderTabs();
+                renderItems();
+                renderSummary();
+                allowAllocationModalClose = false;
+                renderAllocationModal();
+            }
+            return true;
         } catch (e) {
             toastError('فشل الحفظ: ' + e.message);
+            return false;
         } finally {
             if ($('btnSaveDraft')) $('btnSaveDraft').disabled = false;
         }
     }
 
-    async function loadExisting(id) {
+    async function loadExisting(id, { silent = false } = {}) {
         try {
             const res = await api(ROUTES.show(id));
             if (!res.success) return;
@@ -2184,6 +2206,9 @@ document.addEventListener('DOMContentLoaded', () => {
             state.activeInvoiceId = null;
             state.customerInfo = {};
             state.rowsByItem = {};
+            state.participantCustomers = [];
+            state.pickerSelected = new Map();
+            state.skipCarryForItemId = null;
             state.modalItemId = null;
             state.modalInvoiceId = null;
 
@@ -2246,7 +2271,17 @@ document.addEventListener('DOMContentLoaded', () => {
                 });
             });
 
+            // المشاركون = العملاء الموزع لهم فعلًا في التوزيع المحفوظ
+            Object.values(state.rowsByItem).forEach(rows =>
+                (rows || []).forEach(r => {
+                    const info = state.customerInfo[r.customerId];
+                    if (info) addParticipant(info);
+                }));
+
             pruneOrphanCustomers();
+            state.participantCustomers.forEach(p => {
+                if (!state.customerInfo[p.id]) state.customerInfo[p.id] = normalizeCustomer(p);
+            });
 
             const firstInvId = Object.keys(state.invoices)[0];
             state.activeInvoiceId = firstInvId ? parseInt(firstInvId, 10) : null;
@@ -2254,7 +2289,7 @@ document.addEventListener('DOMContentLoaded', () => {
             renderTabs();
             renderItems();
             renderSummary();
-            toastInfo(`تم تحميل التوزيع ${res.header.code} — وضع التعديل.`);
+            if (!silent) toastInfo(`تم تحميل التوزيع ${res.header.code} — وضع التعديل.`);
         } catch (e) {
             toastError('فشل تحميل التوزيع: ' + e.message);
         }
@@ -2280,6 +2315,9 @@ document.addEventListener('DOMContentLoaded', () => {
         state.activeInvoiceId = null;
         state.customerInfo = {};
         state.rowsByItem = {};
+        state.participantCustomers = [];
+        state.pickerSelected = new Map();
+        state.skipCarryForItemId = null;
         state.modalItemId = null;
         state.modalInvoiceId = null;
         updateModeBadge();

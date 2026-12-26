@@ -72,7 +72,7 @@
                         <thead class="table-light sticky-top">
                             <tr class="small text-muted">
                                 <th>العميل</th>
-                                <th style="width:130px" class="text-center">نوع القات</th>
+                                <th style="width:170px" class="text-center">نوع القات (الرمز)</th>
                                 <th style="width:110px" class="text-center">الوحدة</th>
                                 <th style="width:105px" class="text-center">وزن الحبة (جم)</th>
                                 <th style="width:92px" class="text-center">الكمية</th>
@@ -88,9 +88,14 @@
             </div>
 
             <div class="modal-footer bg-white border-0 d-flex justify-content-between flex-wrap gap-2">
-                <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">
-                    إغلاق
-                </button>
+                <div class="d-flex align-items-center gap-2">
+                    <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">
+                        إغلاق
+                    </button>
+                    <button type="button" class="btn btn-success" id="btnSaveAllocation">
+                        <i class="bi bi-save me-1"></i> حفظ
+                    </button>
+                </div>
 
                 <div class="d-flex align-items-center gap-2">
                     <button type="button" class="btn btn-outline-primary btn-sm" id="btnPrevItem">
