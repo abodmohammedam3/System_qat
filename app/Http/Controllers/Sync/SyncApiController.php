@@ -155,12 +155,35 @@ class SyncApiController extends Controller
             return response()->json(['message' => 'لا توجد جلسة رفع بهذا المعرّف'], 404);
         }
 
+        // قفل استيراد واحد في كل مرة (يمنع تداخل الدفعات على الجداول المرحلية/الحقيقية)
+        $lockPath = rtrim(config('sync.disk'), '/') . '/import.lock';
+        if (!is_dir(dirname($lockPath))) {
+            @mkdir(dirname($lockPath), 0755, true);
+        }
+        $lockHandle = fopen($lockPath, 'c');
+        if (!$lockHandle || !flock($lockHandle, LOCK_EX | LOCK_NB)) {
+            if ($lockHandle) {
+                fclose($lockHandle);
+            }
+            return response()->json(['message' => 'يوجد استيراد مزامنة جارٍ بالفعل — أعد المحاولة بعد انتهائه'], 409);
+        }
+
+        try {
+            return $this->runImportStep($syncId, $dir);
+        } finally {
+            flock($lockHandle, LOCK_UN);
+            fclose($lockHandle);
+        }
+    }
+
+    protected function runImportStep(string $syncId, string $dir): JsonResponse
+    {
         $budget = (int) config('sync.import_time_budget', 20);
 
         // المرحلة 1: تنظيم الأجزاء إلى ملفات جداول (استئنافي + حذف الأجزاء المستهلكة)
-        $organizeState = Cache::get($this->cacheKey($syncId, 'organize')) ?: [];
+        $organizeState = $this->readState($dir, 'organize');
         $organizeState = $this->dump->organizeParts($dir, $budget, $organizeState, true);
-        Cache::put($this->cacheKey($syncId, 'organize'), $organizeState, now()->addHours(6));
+        $this->writeState($dir, 'organize', $organizeState);
 
         if (!$organizeState['done']) {
             return response()->json([
@@ -174,19 +197,32 @@ class SyncApiController extends Controller
             return response()->json(['message' => 'ملف المزامنة لا يحتوي ترويسة جداول صالحة'], 422);
         }
 
-        // المرحلة 2: استيراد جدول/شوط
-        $importState = Cache::get($this->cacheKey($syncId, 'import')) ?: [];
-        $importState['tables'] = $organizeState['tables'];
-        $result = $this->dump->importNextTable($dir, $budget, $importState);
-        Cache::put($this->cacheKey($syncId, 'import'), $importState, now()->addHours(6));
+        $tables = $organizeState['tables'];
 
-        $doneTables = count($importState['tables_done'] ?? []);
-        $allTables = count($importState['tables'] ?? []);
+        // المرحلة 2: استيراد جدول/شوط إلى الجداول المرحلية (لا تُمس البيانات الحقيقية)
+        $importState = $this->readState($dir, 'import');
+        $importState['tables'] = $tables;
 
-        if ($result['done']) {
-            // تحقق نهائي: عدّ محلي مقابل عدّ المصدر (footer)
-            $counts = $this->dump->localCounts(array_column($organizeState['tables'], 'name'));
-            $expected = $organizeState['counts'];
+        try {
+            $result = $this->dump->importNextTable($dir, $budget, $importState);
+            $this->writeState($dir, 'import', $importState);
+
+            $doneTables = count($importState['tables_done'] ?? []);
+            $allTables = count($importState['tables'] ?? []);
+
+            if (!$result['done']) {
+                return response()->json([
+                    'done'     => false,
+                    'phase'    => 'importing',
+                    'table'    => $result['table'],
+                    'rows'     => $result['rows'],
+                    'progress' => ['tables_done' => $doneTables, 'tables_total' => $allTables, 'staged' => true],
+                ]);
+            }
+
+            // المرحلة 3: تحقق ونشر ذرّي داخل معاملة واحدة
+            $counts = $this->dump->publishImport($tables, $organizeState['counts'] ?? []);
+            $expected = $organizeState['counts'] ?? [];
             $diff = [];
             foreach ($counts as $table => $count) {
                 $want = (int) ($expected[$table] ?? -1);
@@ -205,8 +241,8 @@ class SyncApiController extends Controller
             ]);
 
             $this->dump->cleanupSession($dir);
-            Cache::forget($this->cacheKey($syncId, 'organize'));
-            Cache::forget($this->cacheKey($syncId, 'import'));
+            @unlink($this->statePath($dir, 'organize'));
+            @unlink($this->statePath($dir, 'import'));
 
             return response()->json([
                 'done'      => true,
@@ -218,15 +254,23 @@ class SyncApiController extends Controller
                     ? 'الاستيراد مكتمل والتحقق مطابق 100%'
                     : 'الاستيراد اكتمل لكن هناك فروق عدّ — راجع diff',
             ]);
-        }
+        } catch (\Throwable $e) {
+            // أي فشل: البيانات الحقيقية لم تُمس — ننظف المرحلي ونوقف الاستيراد ونبلغ السبب
+            $this->dump->dropStaging($tables);
+            @unlink($this->statePath($dir, 'import'));
 
-        return response()->json([
-            'done'     => false,
-            'phase'    => 'importing',
-            'table'    => $result['table'],
-            'rows'     => $result['rows'],
-            'progress' => ['tables_done' => $doneTables, 'tables_total' => $allTables],
-        ]);
+            SyncLog::where('peer', $syncId)->where('status', 'importing')->update([
+                'status'        => 'failed',
+                'verified_diff' => ['error' => $e->getMessage()],
+                'finished_at'   => now(),
+            ]);
+
+            return response()->json([
+                'done'    => false,
+                'error'   => $e->getMessage(),
+                'message' => 'فشل الاستيراد ولم تُمس بيانات النسخة الحالية: ' . $e->getMessage(),
+            ], 422);
+        }
     }
 
     /**
@@ -340,5 +384,50 @@ class SyncApiController extends Controller
     protected function cacheKey(string $syncId, string $phase): string
     {
         return 'sync.import.' . $syncId . '.' . $phase;
+    }
+
+    // حالة الخطوات في ملف داخل مجلد الجلسة مع قفل (لا تعتمد على الكاش القابل للضياع)
+    protected function statePath(string $dir, string $phase): string
+    {
+        return $dir . '/state_' . $phase . '.json';
+    }
+
+    protected function readState(string $dir, string $phase): array
+    {
+        $path = $this->statePath($dir, $phase);
+        if (!file_exists($path)) {
+            return [];
+        }
+        $fp = @fopen($path, 'rb');
+        if (!$fp) {
+            return [];
+        }
+        try {
+            flock($fp, LOCK_SH);
+            $raw = stream_get_contents($fp);
+        } finally {
+            flock($fp, LOCK_UN);
+            fclose($fp);
+        }
+        $decoded = json_decode($raw ?: '', true);
+        return is_array($decoded) ? $decoded : [];
+    }
+
+    protected function writeState(string $dir, string $phase, array $state): void
+    {
+        $path = $this->statePath($dir, $phase);
+        $raw = json_encode($state, JSON_UNESCAPED_UNICODE);
+        $fp = @fopen($path, 'wb');
+        if (!$fp) {
+            throw new \RuntimeException('تعذر حفظ حالة الاستيراد على القرص');
+        }
+        try {
+            flock($fp, LOCK_EX);
+            fwrite($fp, $raw);
+            fflush($fp);
+        } finally {
+            flock($fp, LOCK_UN);
+            fclose($fp);
+        }
     }
 }

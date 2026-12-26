@@ -86,9 +86,16 @@ class SyncPullCommand extends Command
             } while (!$organizeState['done']);
 
             $state = ['tables' => $organizeState['tables']];
-            $summary = $dump->importAll($workDir, $state);
-            foreach ($summary as $table => $rows) {
-                $this->line(sprintf('   %-35s %s صف', $table, number_format($rows)));
+            try {
+                $summary = $dump->importAll($workDir, $state);
+                foreach ($summary as $table => $rows) {
+                    $this->line(sprintf('   %-35s %s صف', $table, number_format($rows)));
+                }
+                // النشر الذرّي: بعد استيراد كل الجداول المرحلية والتحقق منها
+                $dump->publishImport($organizeState['tables'], $organizeState['counts'] ?? []);
+            } catch (\Throwable $e) {
+                $dump->dropStaging($organizeState['tables']);
+                throw $e;
             }
 
             // 4) تحقق

@@ -22,6 +22,85 @@ use RuntimeException;
 class SyncDumpService
 {
     public const FORMAT_VERSION = 1;
+    public const STAGE_PREFIX = '__sync_stage_';
+
+    // ─────────────────────────────────────────────────────────
+    // الجداول المرحلية (الاستيراد الآمن: لا يُمس البيانات الحالية حتى النشر)
+    // ─────────────────────────────────────────────────────────
+
+    public function stageTable(string $table): string
+    {
+        if (!preg_match('/^[A-Za-z0-9_]+$/', $table)) {
+            throw new RuntimeException("اسم جدول غير صالح: {$table}");
+        }
+        return self::STAGE_PREFIX . $table;
+    }
+
+    /**
+     * يتحقق من تطابق أعمدة المصدر مع أعمدة الجدول الهدف ثم ينشئ جداول مرحلية فارغة.
+     * يُرفض الاستيراد قبل أي كتابة عند اختلاف المخطط (إصدار/هجرة مختلفة).
+     */
+    public function prepareStaging(array $tables, ?array $onlyTables = null): void
+    {
+        $only = $onlyTables === null ? null : array_map('strval', $onlyTables);
+
+        // تحقق المخطط أولاً لكل الجداول قبل إنشاء أي جدول مرحلي
+        foreach ($tables as $meta) {
+            $table = $meta['name'];
+            if ($only !== null && !in_array($table, $only, true)) {
+                continue;
+            }
+            $this->assertSchemaMatches($meta);
+        }
+
+        foreach ($tables as $meta) {
+            $table = $meta['name'];
+            if ($only !== null && !in_array($table, $only, true)) {
+                continue;
+            }
+            $stage = $this->stageTable($table);
+            DB::statement("DROP TABLE IF EXISTS `{$stage}`");
+            DB::statement("CREATE TABLE `{$stage}` LIKE `{$table}`");
+        }
+    }
+
+    protected function assertSchemaMatches(array $meta): void
+    {
+        $table = $meta['name'];
+        $source = array_values((array) ($meta['columns'] ?? []));
+        $target = $this->tableMeta($table)['columns'];
+
+        $missingInTarget = array_values(array_diff($source, $target));
+        $extraInTarget = array_values(array_diff($target, $source));
+
+        if ($missingInTarget || $extraInTarget) {
+            $parts = [];
+            if ($missingInTarget) {
+                $parts[] = 'غير موجودة في الهدف: ' . implode(',', $missingInTarget);
+            }
+            if ($extraInTarget) {
+                $parts[] = 'زائدة في الهدف: ' . implode(',', $extraInTarget);
+            }
+            throw new RuntimeException(
+                "اختلاف مخطط الجدول «{$table}» بين المصدر والهدف — أعمدة " . implode(' | ', $parts)
+            );
+        }
+    }
+
+    public function dropStaging(array $tables): void
+    {
+        foreach ($tables as $meta) {
+            $table = is_array($meta) ? ($meta['name'] ?? null) : $meta;
+            if (!$table || !preg_match('/^[A-Za-z0-9_]+$/', $table)) {
+                continue;
+            }
+            try {
+                DB::statement('DROP TABLE IF EXISTS `' . $this->stageTable($table) . '`');
+            } catch (\Throwable $e) {
+                // تجاهل فشل التنظيف — لا يُفشل العملية
+            }
+        }
+    }
 
     // ─────────────────────────────────────────────────────────
     // اكتشاف الجداول
@@ -433,14 +512,20 @@ class SyncDumpService
      */
     public function importNextTable(string $sessionDir, int $timeBudgetSeconds, array &$state): array
     {
-        // تهيئة المفاتيح الناقصة (الحالة قد تأتي من Cache ناقصة بعد إعادة تشغيل)
+        // تهيئة المفاتيح الناقصة (الحالة قد تأتي من ملف ناقص بعد إعادة تشغيل)
         $state['tables']        = $state['tables'] ?? null;
         $state['tables_done']   = $state['tables_done'] ?? [];
         $state['pk_offsets']    = $state['pk_offsets'] ?? [];
         $state['rows_imported'] = $state['rows_imported'] ?? [];
+        $state['staged']        = $state['staged'] ?? false;
 
         if ($state['tables'] === null) {
             $state['tables'] = json_decode(file_get_contents($sessionDir . '/header.json'), true)['tables'] ?? [];
+        }
+
+        if (!$state['staged']) {
+            $this->prepareStaging($state['tables']);
+            $state['staged'] = true;
         }
 
         $pending = array_values(array_filter(
@@ -456,8 +541,8 @@ class SyncDumpService
         $tableFile = $sessionDir . '/tables/' . $meta['name'] . '.jsonl';
 
         if (!file_exists($tableFile)) {
-            // جدول بلا أسطر (فارغ في المصدر) — تفريغ فقط واعتبره منتهياً
-            $this->safeClear($meta['name']);
+            // جدول بلا أسطر (فارغ في المصدر) — تفريغ المرحلي فقط واعتبره منتهياً
+            $this->safeClear($this->stageTable($meta['name']));
             $state['tables_done'][] = $meta['name'];
             $state['rows_imported'][$meta['name']] = 0;
             return ['done' => false, 'table' => $meta['name'], 'rows' => 0];
@@ -490,13 +575,14 @@ class SyncDumpService
     }
 
     /**
-     * استيراد جدول واحد متدفق (TRUNCATE مرة عند البداية + إدراج على دفعات).
+     * استيراد جدول واحد متدفق إلى الجدول المرحلي (لا يُمس الجدول الحقيقي).
      *
      * الاستئناف داخل الجدول عبر pk_offsets[table] = آخر PK مكتمل الكتابة.
      */
     protected function importTableStreaming(array $meta, string $tableFile, int $timeBudgetSeconds, array &$state): array
     {
         $table = $meta['name'];
+        $stage = $this->stageTable($table);
         $columns = $meta['columns'];
         $pk = $meta['pk'] ?? null;
         $startedAt = microtime(true);
@@ -512,7 +598,7 @@ class SyncDumpService
         DB::statement('SET FOREIGN_KEY_CHECKS=0');
         try {
             if ($isFirstChunk) {
-                $this->safeClear($table);
+                $this->safeClear($stage);
                 $pkOffsets[$table] = null;
                 $rowsImported[$table] = 0;
             }
@@ -563,10 +649,6 @@ class SyncDumpService
             if ($pk !== null && $pkOffsets[$table] !== null) {
                 $done = !$this->tableFileHasRowsAfter($tableFile, $pk, (float) $pkOffsets[$table]);
             }
-
-            if ($done) {
-                $this->resetAutoIncrement($table, $pk);
-            }
         } finally {
             DB::statement('SET FOREIGN_KEY_CHECKS=1');
         }
@@ -576,13 +658,24 @@ class SyncDumpService
 
     protected function insertBatch(string $table, array $buffer, array $columns, ?string $pk, array &$pkOffsets, array &$rowsImported): int
     {
-        DB::table($table)->insertOrIgnore($buffer);
-        $rowsImported[$table] = ($rowsImported[$table] ?? 0) + count($buffer);
+        $stage = $this->stageTable($table);
+        $wanted = count($buffer);
+        $inserted = DB::table($stage)->insertOrIgnore($buffer);
+
+        // insertOrIgnore يُخفي الصفوف المرفوضة — نتحقق من العدد الفعلي ونوقف الاستيراد عند النقص
+        if ((int) $inserted !== $wanted) {
+            throw new RuntimeException(
+                "فشل إدراج صفوف الجدول «{$table}»: أُدرج {$inserted} من {$wanted} " .
+                '(مفاتيح مكررة أو قيم غير صالحة)'
+            );
+        }
+
+        $rowsImported[$table] = ($rowsImported[$table] ?? 0) + (int) $inserted;
         if ($pk !== null) {
             $lastRow = end($buffer);
             $pkOffsets[$table] = (string) $lastRow[$pk];
         }
-        return count($buffer);
+        return (int) $inserted;
     }
 
     protected function tableFileHasRowsAfter(string $tableFile, string $pk, float $after): bool
@@ -609,6 +702,183 @@ class SyncDumpService
         } finally {
             fclose($fp);
         }
+    }
+
+    // ============================================================
+    // النشر الذرّي: بعد استيراد كل الجداول المرحلية والتحقق منها
+    // ============================================================
+
+    /**
+     * ينشر الجداول المرحلية على الجداول الحقيقية داخل معاملة واحدة.
+     * إن فشل أي تحقق أو أي أمر قبل COMMIT تُرجَع البيانات الأصلية كما كانت.
+     *
+     * @return array<string,int> عدّ الصفوف المنشورة
+     */
+    public function publishImport(array $tables, array $expectedCounts = []): array
+    {
+        $names = [];
+        foreach ($tables as $meta) {
+            $name = is_array($meta) ? ($meta['name'] ?? null) : $meta;
+            if (!$name || !preg_match('/^[A-Za-z0-9_]+$/', $name)) {
+                throw new RuntimeException('اسم جدول غير صالح في قائمة النشر');
+            }
+            $names[] = $name;
+        }
+        if (empty($names)) {
+            throw new RuntimeException('لا توجد جداول للنشر');
+        }
+
+        // 1) تحقق العدّ والوجود المرحلي قبل لمس البيانات الحقيقية
+        $errors = [];
+        $stageCounts = [];
+        foreach ($names as $table) {
+            $stage = $this->stageTable($table);
+            try {
+                $count = (int) DB::table($stage)->count();
+            } catch (\Throwable $e) {
+                $errors[] = "الجدول المرحلي للجدول «{$table}» غير موجود";
+                continue;
+            }
+            $stageCounts[$table] = $count;
+            if (array_key_exists($table, $expectedCounts) && (int) $expectedCounts[$table] !== $count) {
+                $errors[] = "فرق عدّ في الجدول «{$table}»: المصدر " . (int) $expectedCounts[$table] . " والمرحلي {$count}";
+            }
+        }
+        if ($errors) {
+            throw new RuntimeException(implode(' | ', $errors));
+        }
+
+        // 2) تحقق التكامل المرجعي (FK) في البيانات المرحلية
+        $fkErrors = $this->validateStageForeignKeys($names);
+        if ($fkErrors) {
+            throw new RuntimeException(implode(' | ', $fkErrors));
+        }
+
+        // 3) تحقق توازن قيود اليومية في البيانات المرحلية
+        $balanceErrors = $this->validateStageJournalBalance($names);
+        if ($balanceErrors) {
+            throw new RuntimeException(implode(' | ', $balanceErrors));
+        }
+
+        // 4) النشر الذرّي: حذف + نسخ من المرحلي في معاملة واحدة
+        DB::statement('SET FOREIGN_KEY_CHECKS=0');
+        try {
+            DB::beginTransaction();
+            try {
+                foreach ($names as $table) {
+                    DB::statement("DELETE FROM `{$table}`");
+                }
+                foreach ($names as $table) {
+                    $stage = $this->stageTable($table);
+                    $cols = $this->tableMeta($table)['columns'];
+                    $colSql = implode(',', array_map(fn ($c) => "`{$c}`", $cols));
+                    DB::statement("INSERT INTO `{$table}` ({$colSql}) SELECT {$colSql} FROM `{$stage}`");
+                }
+                DB::commit();
+            } catch (\Throwable $e) {
+                DB::rollBack();
+                throw $e;
+            }
+        } finally {
+            DB::statement('SET FOREIGN_KEY_CHECKS=1');
+        }
+
+        // 5) بعد النجاح: ضبط عدّادات PK وحذف الجداول المرحلية
+        foreach ($names as $table) {
+            $meta = $this->tableMeta($table);
+            $this->resetAutoIncrement($table, $meta['pk'] ?? null);
+        }
+        $this->dropStaging($names);
+
+        return $stageCounts;
+    }
+
+    /**
+     * فحص المراجع المكسورة بين الجداول المنشورة (يعيد قائمة أخطاء فارغة إن سلمت).
+     *
+     * @return string[]
+     */
+    protected function validateStageForeignKeys(array $names): array
+    {
+        $errors = [];
+        $place = implode(',', array_fill(0, count($names), '?'));
+        $constraints = DB::select(
+            "SELECT TABLE_NAME, COLUMN_NAME, REFERENCED_TABLE_NAME, REFERENCED_COLUMN_NAME
+             FROM information_schema.KEY_COLUMN_USAGE
+             WHERE TABLE_SCHEMA = DATABASE() AND REFERENCED_TABLE_NAME IS NOT NULL
+               AND TABLE_NAME IN ({$place})",
+            $names
+        );
+
+        foreach ($constraints as $fk) {
+            $child = $fk->TABLE_NAME;
+            $parent = $fk->REFERENCED_TABLE_NAME;
+            if (!in_array($parent, $names, true)) {
+                continue; // الجدول الأب غير داخل في هذه الدفعة — يُترك كما هو
+            }
+            $stageChild = $this->stageTable($child);
+            $stageParent = $this->stageTable($parent);
+            $col = $fk->COLUMN_NAME;
+            $refCol = $fk->REFERENCED_COLUMN_NAME;
+
+            $orphans = (int) DB::table($stageChild . ' as c')
+                ->leftJoin($stageParent . ' as p', "p.{$refCol}", '=', "c.{$col}")
+                ->whereNotNull("c.{$col}")
+                ->whereNull("p.{$refCol}")
+                ->count();
+
+            if ($orphans > 0) {
+                $errors[] = "مراجع مكسورة في «{$child}.{$col}» تشير إلى «{$parent}.{$refCol}»: {$orphans} صف";
+            }
+        }
+
+        return $errors;
+    }
+
+    /**
+     * فحص توازن كل قيد يومية في الجداول المرحلية (مجموع المدين = مجموع الدائن).
+     *
+     * @return string[]
+     */
+    protected function validateStageJournalBalance(array $names): array
+    {
+        foreach (['journal_entries', 'journal_entry_lines'] as $required) {
+            if (!in_array($required, $names, true)) {
+                return []; // الجدولان غير داخلين في الدفعة — لا فحص
+            }
+        }
+
+        $stageLines = $this->stageTable('journal_entry_lines');
+        $stageEntries = $this->stageTable('journal_entries');
+        $lineCols = $this->tableMeta('journal_entry_lines')['columns'];
+
+        if (!in_array('localDebit', $lineCols, true) || !in_array('localCredit', $lineCols, true)) {
+            return [];
+        }
+
+        $errors = [];
+
+        $orphanLines = (int) DB::table($stageLines . ' as l')
+            ->leftJoin($stageEntries . ' as e', 'e.entryID', '=', 'l.entryID')
+            ->whereNull('e.entryID')
+            ->count();
+        if ($orphanLines > 0) {
+            $errors[] = "سطور قيود بلا قيد رئيسي في البيانات المرحلية: {$orphanLines} سطر";
+        }
+
+        $unbalanced = DB::select(
+            "SELECT l.entryID, SUM(l.localDebit) AS d, SUM(l.localCredit) AS c
+             FROM `{$stageLines}` l
+             GROUP BY l.entryID
+             HAVING ABS(COALESCE(SUM(l.localDebit), 0) - COALESCE(SUM(l.localCredit), 0)) > 0.01"
+        );
+
+        if (!empty($unbalanced)) {
+            $sample = implode(',', array_map(fn ($r) => $r->entryID, array_slice($unbalanced, 0, 5)));
+            $errors[] = 'قيود غير متوازنة في البيانات المرحلية: ' . count($unbalanced) . " قيد (مثل: {$sample})";
+        }
+
+        return $errors;
     }
 
     protected function safeClear(string $table): void
